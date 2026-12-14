@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { previewTrack, useStore } from '../store/useStore';
 import { useOutput } from '../audio/output';
 import { useView, referenceId } from '../store/useView';
@@ -17,6 +17,8 @@ export const BAND_STYLE: Record<Compat['band'], { bg: string; label: string }> =
   unknown: { bg: 'bg-white/10 text-white/50', label: 'Not scored' },
 };
 const ROW_H = 64;
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const COLLATE = (a: string, b: string) => collator.compare(a, b);
 
 type Sort = 'compat' | 'bpm' | 'energy' | 'az' | 'added' | 'duration';
 type Recent = '' | 'added' | 'played' | 'unanalysed';
@@ -149,7 +151,9 @@ export function AllMusic() {
   const keys = useMemo(() => [...new Set(all.map((t) => t.analysis?.camelot).filter(Boolean) as string[])].sort((a, b) => parseInt(a) - parseInt(b) || a.localeCompare(b)), [all]);
   const genres = useMemo(() => [...new Set(all.map((t) => t.genre.trim()).filter(Boolean))].sort(), [all]);
 
+  const fq = useDeferredValue(f);
   const rows = useMemo(() => {
+    const f = fq;
     const played = new Set(history.slice(-50));
     const week = Date.now() - 7 * 86400000;
     const lo = f.bpmMin ? Number(f.bpmMin) : null, hi = f.bpmMax ? Number(f.bpmMax) : null;
@@ -181,10 +185,10 @@ export function AllMusic() {
         default: return t.addedAt;
       }
     };
-    if (sort === 'az') out = out.sort((x, y) => dir * x.title.localeCompare(y.title));
-    else out = out.sort((x, y) => dir * (num(x, sort) - num(y, sort)) || x.title.localeCompare(y.title));
+    if (sort === 'az') out = out.sort((x, y) => dir * COLLATE(x.title, y.title));
+    else out = out.sort((x, y) => dir * (num(x, sort) - num(y, sort)) || COLLATE(x.title, y.title));
     return out;
-  }, [all, f, sort, asc, lib, history, ref]);
+  }, [all, fq, sort, asc, lib, history, ref]);
 
   const total = rows.length;
   const first = Math.max(0, Math.floor(scroll / ROW_H) - 4);

@@ -115,3 +115,13 @@ Open it with **Studio** in the header or the quick-tool buttons under the player
 - There are no named playlists in the app, so tag "assignment" is by collection.
 #   d j M i x  
  
+## Polish, accessibility and reliability (Phase 5)
+
+Checked in real Edge against the running app (axe-core, phone 390 px / tablet 820 px / desktop, soak and large-library runs):
+
+- **Accessibility:** axe-core reports 0 violations on the Auto DJ screen, every Studio tab, Settings and All music. Closed drawers are `inert` (never focusable), opening a drawer moves focus into it and closing returns it to the opener, text contrast is raised to WCAG AA, the step sequencer and pads have proper names, there is one `h1`, and tap targets are at least 32 px. Reduced-motion is respected.
+- **Responsive:** the header wraps on phones (tabs get their own row), the page no longer overflows horizontally at 390 px or 820 px, and the Decks console reflows to a single column on phones.
+- **Large libraries:** with 3000 analysed tracks All music opens in well under a second, only ~13 rows are in the DOM, search is deferred so typing never waits, and scoring the whole library takes about 50 ms. A one-off ~0.3 s main-thread task when the list first opens is expected; playback is not on the main thread and kept going.
+- **Reliability:** corrupt, empty and non-audio files are rejected or marked failed with a message and never block playback; files without tags get a readable title from the file name; 40 rapid skips leave no leaked object URLs; a 100 s soak with energetic mixes, drums, effects and stutter bursts completed 8 automatic transitions with no stall, no freeze, no leak and a flat heap.
+
+**Still true:** background tabs may throttle timers (the drum scheduler uses a 0.2 s look-ahead, so a hidden tab that is not playing audio could drop steps); the Decks console keeps its own audio engine; Bluetooth latency and dual-output behaviour depend on the OS and browser.
