@@ -7,6 +7,7 @@ import { idb, safe } from '../lib/db';
 import { hashString, isAudioFile, titleFromFileName } from '../lib/format';
 import { probeDuration, readMetadata, resizeArtwork } from '../lib/metadata';
 import { output } from '../audio/output';
+import { useLibrary } from './useLibrary';
 import { previewStart } from '../audio/outputLogic';
 import { rankNext } from '../audio/autopick';
 import { scoreCompat } from '../audio/compat';
@@ -39,6 +40,10 @@ interface State {
   hydrate(): Promise<void>;
   importFiles(files: File[]): Promise<void>;
   removeTrack(id: string): void;
+  /** Bulk library edits used by folder import and Music Mode (one state update, one storage transaction). */
+  addTracks(recs: TrackRecord[]): void;
+  patchTracks(p: Record<string, Partial<TrackRecord>>): void;
+  removeTracks(ids: string[]): void;
   moveTrack(id: string, toIndex: number): void;
   toggleLock(id: string): void;
   lockNext(id: string): void;
@@ -88,6 +93,8 @@ export const useStore = create<State>((set, get) => ({
   async hydrate() {
     if (get().hydrated) return;
     const customCues = (await safe(idb.get<Record<string, Cue[]>>('kv', 'cues'))) ?? {};
+    const lib = await import('../lib/importer');
+    await lib.initLibrary();
     const [rows, settings, session] = await Promise.all([
       safe(idb.getAll<TrackRecord>('tracks')),
       safe(idb.get<Settings>('kv', 'settings')),
@@ -95,14 +102,16 @@ export const useStore = create<State>((set, get) => ({
     ]);
     const tracks: Record<string, TrackRecord> = {};
     for (const r of rows ?? []) {
-      if (!r.persisted) { void safe(idb.delete('tracks', r.id)); continue; } // file wasn't stored → can't play after reload
+      // a file that wasn't stored can't play after a reload, unless it belongs to an imported folder (it comes back when the folder is reconnected)
+      if (!r.persisted && !r.rootId) { void safe(idb.delete('tracks', r.id)); continue; }
       const needs = !r.analysis || r.analysis.version !== ANALYSIS_VERSION;
       let status = r.status === 'analysing' ? 'queued' : r.status;
       if (needs && status !== 'error' && !r.error) status = 'queued';
       tracks[r.id] = { ...r, status };
     }
     const q = (session?.queue ?? []).filter((id) => tracks[id]);
-    for (const id of Object.keys(tracks)) if (!q.includes(id)) q.push(id);
+    const inQ = new Set(q);
+    for (const id of Object.keys(tracks)) if (!inQ.has(id) && !tracks[id].rootId) q.push(id); // folder-library songs stay in the library, not in the play queue
     set({
       tracks, queue: q, locked: (session?.locked ?? []).filter((id) => tracks[id]),
       currentId: session?.currentId && tracks[session.currentId] ? session.currentId : null,
@@ -112,6 +121,7 @@ export const useStore = create<State>((set, get) => ({
     });
     engine.setVolume(get().settings.volume);
     void runAnalysis();
+    void lib.resumeMeta();
   },
 
   // ───────────── import ─────────────
@@ -160,6 +170,46 @@ export const useStore = create<State>((set, get) => ({
     commitQueue();
   },
 
+  addTracks(recs) {
+    if (!recs.length) return;
+    const tracks = { ...get().tracks };
+    for (const r of recs) tracks[r.id] = r;
+    set({ tracks });
+    void safe(idb.putMany('tracks', recs));
+  },
+
+  patchTracks(p) {
+    const ids = Object.keys(p);
+    if (!ids.length) return;
+    const tracks = { ...get().tracks };
+    const out: TrackRecord[] = [];
+    for (const id of ids) { const t = tracks[id]; if (!t) continue; const n = { ...t, ...p[id] }; tracks[id] = n; out.push(n); }
+    set({ tracks });
+    void safe(idb.putMany('tracks', out));
+  },
+
+  /** Remove library entries. The audio files on your disk are never touched. */
+  removeTracks(ids) {
+    const s = get();
+    const gone = new Set(ids.filter((id) => s.tracks[id]));
+    if (!gone.size) return;
+    const playing = s.currentId && gone.has(s.currentId) ? s.currentId : null;
+    const tracks = { ...s.tracks };
+    for (const id of gone) { delete tracks[id]; fileMap.delete(id); }
+    set({
+      tracks, queue: s.queue.filter((x) => !gone.has(x)), locked: s.locked.filter((x) => !gone.has(x)),
+      currentId: playing ? null : s.currentId, history: s.history.filter((x) => !gone.has(x)),
+    });
+    void safe(idb.deleteMany('tracks', [...gone]));
+    void safe(idb.deleteMany('files', [...gone]));
+    if (playing) {
+      let successor: TrackRecord | null = null;
+      for (const id of s.queue.slice(s.queue.indexOf(playing) + 1)) { const t = tracks[id]; if (t && t.status !== 'error') { successor = t; break; } }
+      engine.onRemoved(playing, successor);
+    } else for (const id of gone) engine.onRemoved(id, null);
+    commitQueue();
+  },
+
   moveTrack(id, toIndex) {
     const s = get();
     const from = s.queue.indexOf(id);
@@ -201,6 +251,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   playNow(id) {
+    // library songs live outside the queue until they are asked for: slot it in right after the current track
+    if (!get().queue.includes(id) && get().tracks[id]) placeNext(id);
     void engine.jumpTo(id);
   },
 
@@ -280,6 +332,32 @@ function smartPick() {
   placeNext(best.id);
 }
 
+/**
+ * Nothing playable left in the queue (e.g. the set was started from a library song). Rather than going silent, pick
+ * the best analysed library track — or any readable one — and slot it in. Never throws: it is on the playback path.
+ */
+function libraryFallback(curId: string): TrackRecord | null {
+  try {
+    const s = useStore.getState();
+    if (!s.settings.autoDj) return null;
+    const cur = s.tracks[curId];
+    const recent = new Set(s.history.slice(-30));
+    let pick: TrackRecord | undefined;
+    const top = cur?.analysis ? rankNext(cur, s.tracks, s.history, skippedFor.get(cur.id))[0] : undefined;
+    if (top) pick = s.tracks[top.id];
+    if (!pick) {
+      for (const k in s.tracks) {
+        const t = s.tracks[k];
+        if (t.id === curId || t.status === 'error' || recent.has(t.id) || !hasSource(t)) continue;
+        pick = t; if (t.analysis) break;
+      }
+    }
+    if (!pick) return null;
+    placeNext(pick.id);
+    return pick;
+  } catch { return null; }
+}
+
 function placeNext(id: string) {
   const s = useStore.getState();
   const q = s.queue.filter((x) => x !== id);
@@ -347,21 +425,52 @@ function updateTrack(id: string, patch: Partial<TrackRecord>) {
 }
 
 let analysing = false;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A file is analysable when its bytes can be read right now (session file, stored copy, or an authorised folder). */
+function hasSource(t: TrackRecord): boolean {
+  if (fileMap.has(t.id) || t.persisted) return true;
+  return !!(t.rootId && blobResolver && !blobResolver.needsAccess(t) && blobResolver.canOpen(t));
+}
+
+/**
+ * What to analyse next. Tier 1 = what is playing / about to play (queue order). Tier 2 = the rest of the library,
+ * only while background analysis isn't paused. Playback never waits for tier 2.
+ */
+function pickForAnalysis(): { id: string; tier: 1 | 2 } | null {
+  const s = useStore.getState();
+  const ok = (id: string) => { const t = s.tracks[id]; return !!t && t.status === 'queued' && hasSource(t); };
+  if (s.currentId && ok(s.currentId)) return { id: s.currentId, tier: 1 };
+  const at = s.currentId ? s.queue.indexOf(s.currentId) : -1;
+  for (let i = at + 1; i < s.queue.length; i++) if (ok(s.queue[i])) return { id: s.queue[i], tier: 1 };
+  if (useLibrary.getState().bgPaused) return null;
+  let best: TrackRecord | null = null;
+  for (const t of Object.values(s.tracks)) if (t.status === 'queued' && hasSource(t) && (!best || t.addedAt < best.addedAt)) best = t;
+  return best ? { id: best.id, tier: 2 } : null;
+}
+
 export async function runAnalysis() {
   if (analysing) return;
   analysing = true;
+  let sinceRank = 0;
   try {
     for (;;) {
       const s = useStore.getState();
-      // analyse in queue order so what plays soon is ready first
-      const id = s.queue.find((x) => s.tracks[x]?.status === 'queued' && (s.tracks[x].persisted || fileMap.has(x)));
-      const total = Object.values(s.tracks).filter((t) => t.status === 'queued' || t.status === 'analysing' || t.analysis).length;
-      useStore.setState({ analysis: { total, done: Object.values(s.tracks).filter((t) => t.analysis && t.status !== 'queued').length } });
-      if (!id) break;
+      const pick = pickForAnalysis();
+      const all = Object.values(s.tracks);
+      useStore.setState({ analysis: { total: all.filter((t) => t.status === 'queued' || t.status === 'analysing' || t.analysis).length, done: all.filter((t) => t.analysis && t.status !== 'queued').length } });
+      if (!pick) break;
+      const id = pick.id;
+      if (pick.tier === 2) {
+        // background work waits for quiet moments: never while a mix is happening or loading, and breathes between files
+        while (engine.criticalMoment()) await sleep(700);
+        await sleep(120);
+        if (useLibrary.getState().bgPaused) continue;
+      }
       updateTrack(id, { status: 'analysing', error: undefined });
       try {
         const blob = await getBlob(id);
-        if (!blob) throw new Error('File not available');
+        if (!blob) throw new Error(blobResolver?.needsAccess(s.tracks[id]) ? FOLDER_ACCESS : 'File not available');
         const { analysis, duration } = await analyseFile(id, blob);
         if (!useStore.getState().tracks[id]) continue;
         updateTrack(id, { analysis, duration, status: 'ready' });
@@ -371,21 +480,54 @@ export async function runAnalysis() {
         if (m === 'TOO_LONG') updateTrack(id, { status: 'ready', error: 'Too long to analyse — plays with simple crossfades' });
         else updateTrack(id, { status: 'error', error: m });
       }
+      // keep the live plan fresh as results arrive (cheap), without waiting for the whole library
+      if (pick.tier === 1 || ++sinceRank >= 6) { sinceRank = 0; try { arrange(false); smartPick(); } catch { /* recommendations must never break analysis */ } }
     }
   } finally {
     analysing = false;
     const s = useStore.getState();
     useStore.setState({ analysis: { total: 0, done: 0 } });
-    if (Object.values(s.tracks).some((t) => t.analysis)) arrange(false);
-    smartPick();
+    try { if (Object.values(s.tracks).some((t) => t.analysis)) arrange(false); smartPick(); } catch { /* ignore */ }
   }
 }
+
+/** Set by the folder importer: opens a file from a remembered folder (File System Access API). */
+export interface BlobResolver { open(t: TrackRecord): Promise<File | null>; needsAccess(t?: TrackRecord): boolean; canOpen(t: TrackRecord): boolean }
+let blobResolver: BlobResolver | null = null;
+export const setBlobResolver = (r: BlobResolver) => { blobResolver = r; };
+/** Marker stored in `TrackRecord.error` while a track only waits for folder permission. */
+export const FOLDER_ACCESS = 'FOLDER_ACCESS';
+export const bindSessionFile = (id: string, f: File) => { fileMap.set(id, f); };
+export const hasSessionFile = (id: string) => fileMap.has(id);
 
 export async function getBlob(id: string): Promise<Blob | null> {
   const f = fileMap.get(id);
   if (f) return f;
+  const t = useStore.getState().tracks[id];
+  if (t?.rootId && blobResolver) {
+    try { const file = await blobResolver.open(t); if (file) return file; } catch { /* fall through to stored copy */ }
+  }
   const b = await safe(idb.get<Blob>('files', id));
   return b ?? null;
+}
+
+// "Recently played": stamped when a track becomes current; saved in small batches
+const playedBuffer = new Set<string>();
+let playedTimer: number | null = null;
+function markPlayed(id: string) {
+  const now = Date.now();
+  const t = useStore.getState().tracks[id];
+  if (!t) return;
+  useStore.setState({ tracks: { ...useStore.getState().tracks, [id]: { ...t, lastPlayed: now } } });
+  playedBuffer.add(id);
+  if (playedTimer) return;
+  playedTimer = window.setTimeout(() => {
+    playedTimer = null;
+    const all = useStore.getState().tracks;
+    const recs = [...playedBuffer].map((x) => all[x]).filter(Boolean);
+    playedBuffer.clear();
+    void safe(idb.putMany('tracks', recs));
+  }, 4000);
 }
 
 /**
@@ -417,7 +559,7 @@ const host: EngineHost = {
       const t = s.tracks[s.queue[i]];
       if (t && t.status !== 'error') return t;
     }
-    return null;
+    return libraryFallback(id);
   },
   prevOf(id) {
     const s = useStore.getState();
@@ -437,11 +579,23 @@ const host: EngineHost = {
     const cur = s.currentId ? s.tracks[s.currentId] : undefined;
     if (cur && cur.status !== 'error') return cur;
     for (const id of s.queue) { const t = s.tracks[id]; if (t && t.status !== 'error') return t; }
-    return null;
+    // empty queue, full library: start from the best-looking library song (analysed first, readable only)
+    let any: TrackRecord | null = null;
+    for (const k in s.tracks) {
+      const t = s.tracks[k];
+      if (t.status === 'error' || !hasSource(t)) continue;
+      if (t.analysis) return t;
+      any = any ?? t;
+    }
+    return any;
   },
   getSettings: () => useStore.getState().settings,
   onCurrent(id) {
     useStore.setState((s) => ({ currentId: id, history: id && s.history[s.history.length - 1] !== id ? [...s.history.slice(-300), id] : s.history }));
+    if (id) markPlayed(id);
+    if (id && useStore.getState().tracks[id]?.rootId) void import('../lib/importer').then((m) => m.upgradeArtwork(id)).catch(() => undefined);
+    // a library song that was started directly joins the queue so "what comes next" has a place to live
+    if (id && !useStore.getState().queue.includes(id)) useStore.setState((s) => ({ queue: [...s.queue, id] }));
     commitQueue();
     setTimeout(smartPick, 0);
   },
@@ -453,7 +607,9 @@ const host: EngineHost = {
   },
   onTrackError(id, msg) {
     const t = useStore.getState().tracks[id];
-    updateTrack(id, { status: 'error', error: msg });
+    const gated = blobResolver?.needsAccess(t);
+    if (gated) msg = 'The music folder needs permission again. Use Reconnect to bring it back.';
+    updateTrack(id, { status: 'error', error: gated ? FOLDER_ACCESS : msg });
     if (t) useStore.getState().notify(`${t.title}: ${msg}`, 'error');
   },
   onEnded() { /* queue finished, engine pauses at the top of the last track */ },
@@ -483,5 +639,11 @@ if (typeof window !== 'undefined') {
     engine: () => getEngine(),
     debug: () => getEngine().debug(),
     state: () => useStore.getState(),
+    lib: () => useLibrary.getState(),
+    setLib: (p: Partial<ReturnType<typeof useLibrary.getState>>) => useLibrary.setState(p),
+    importer: () => import('../lib/importer'),
+    resolver: () => blobResolver,
+    setResolver: setBlobResolver,
+    getBlob,
   };
 }

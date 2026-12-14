@@ -1,3 +1,4 @@
+import { pickAndScanFolder } from '../lib/importer';
 import { useStore } from '../store/useStore';
 import { pickFiles } from '../lib/picker';
 import { FolderIcon, UploadIcon } from './Icons';
@@ -24,7 +25,7 @@ export function Hero() {
           Import your music
         </button>
         <button
-          onClick={async () => importFiles(await pickFiles(true))}
+          onClick={() => void pickAndScanFolder()}
           className="flex items-center gap-2 rounded-full px-5 py-4 text-sm font-medium text-white/70 ring-1 ring-white/12 transition hover:bg-white/[0.06] hover:text-white"
         >
           <FolderIcon size={18} /> Import a folder

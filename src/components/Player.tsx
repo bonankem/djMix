@@ -250,7 +250,7 @@ function PlayerTimeline() {
 }
 
 function SkipBtn({ dir }: { dir: 'prev' | 'next' }) {
-  const has = useStore((s) => s.queue.length > 0);
+  const has = useStore((s) => { if (s.queue.length > 0) return true; for (const _ in s.tracks) return true; return false; });
   return (
     <button
       disabled={!has}

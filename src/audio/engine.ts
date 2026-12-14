@@ -126,6 +126,10 @@ export class AutoDJEngine {
   private loadingNext = false;
   private desiredVolume = 0.85;
   readonly stats = { urlsCreated: 0, urlsRevoked: 0 };
+  /** Reliability counters (read by tests and the status panel). */
+  readonly health = { faults: 0, lastFault: '', stallsRecovered: 0, ctxResumes: 0, incomingRejected: 0, safeMixes: 0 };
+  private watch = { pos: -1, at: 0, tries: 0 };
+  private lastCtxCheck = 0;
 
   constructor(host: EngineHost) {
     this.host = host;
@@ -200,6 +204,17 @@ export class AutoDJEngine {
 
   // ───────────────────────────── public getters ─────────────────────────────
   getStatus() { return this.status; }
+  /** True while a mix is armed soon / running, or a track is loading: background work should wait. */
+  criticalMoment(): boolean {
+    if (this.status === 'loading') return true;
+    if (this.tx) return this.tx.started || this.tx.startCtx - (this.ctx?.currentTime ?? 0) < 8;
+    return false;
+  }
+  /** Chosen output keeps working, no matter what the rest of the app does. For tests. */
+  isPlayingAudibly(): boolean {
+    const A = this.active;
+    return this.status === 'playing' && !!A && !A.el.paused && !A.el.ended && A.el.readyState >= 2;
+  }
   /** Current audio graph (null before the first play). */
   graph() { return this.ctx ? { ctx: this.ctx, deckBus: this.deckBus, master: this.volume } : null; }
   /**
@@ -258,7 +273,7 @@ export class AutoDJEngine {
   /** The track that will follow the current one is loaded and decoded on the idle deck. */
   isNextReady(): boolean {
     if (!this.decks || !this.active?.trackId) return false;
-    const nxt = this.host.peekNext(this.active.trackId);
+    const nxt = this.peek(this.active.trackId);
     const other = this.decks[1 - this.active.idx];
     return !!nxt && other.trackId === nxt.id && other.ready;
   }
@@ -394,7 +409,7 @@ export class AutoDJEngine {
     if (this.active === d && d.trackId && d.el.error && d.ready) {
       const id = d.trackId;
       this.host.onTrackError(id, 'Playback failed for this file.');
-      const nxt = this.host.peekNext(id);
+      const nxt = this.peek(id);
       if (nxt && nxt.id !== id && !this.tx) void this.beginTransitionTo(nxt, 'jump');
     }
   }
@@ -436,7 +451,7 @@ export class AutoDJEngine {
     if (my !== this.cmd) return;
     if (!ok) {
       this.host.onTrackError(track.id, 'Skipping — this file could not be played.');
-      const nxt = this.host.peekNext(track.id);
+      const nxt = this.peek(track.id);
       if (nxt && nxt.id !== track.id && nxt.status !== 'error') { await this.startFresh(nxt, 0); return; }
       this.active = null;
       this.setStatus('idle');
@@ -523,7 +538,7 @@ export class AutoDJEngine {
     if (!this.decks) { await this.play(); return; }
     const cur = this.active?.trackId ?? this.host.startTrack()?.id;
     if (!cur) return;
-    const nxt = this.host.peekNext(cur);
+    const nxt = this.peek(cur);
     if (!nxt) {
       // nothing left: let the current track be, unless it should stop
       return;
@@ -574,7 +589,7 @@ export class AutoDJEngine {
     const tx = this.tx;
     // Only the automatically planned mix follows queue edits; a skip/jump the user asked for stands.
     if (tx && !tx.started && tx.mode === 'auto') {
-      const nxt = this.host.peekNext(tx.fromTrack.id);
+      const nxt = this.peek(tx.fromTrack.id);
       if (!nxt || nxt.id !== tx.toTrack.id) this.abortTx(true);
     }
     this.plan = null;
@@ -609,16 +624,39 @@ export class AutoDJEngine {
     await this.beginTransitionTo(t, 'jump');
   }
 
+  /** Host lookups can throw (recommendation engine, store). That must never take playback down. */
+  private peek(id: string): TrackRecord | null {
+    try { return this.host.peekNext(id); } catch (e) { this.fault('peekNext', e); return null; }
+  }
+  private fault(where: string, e: unknown) {
+    this.health.faults++;
+    this.health.lastFault = `${where}: ${String((e as Error)?.message ?? e)}`;
+    console.warn('[afterbeat] isolated fault in', where, e);
+  }
+
   private stub(id: string): TrackRecord {
     return { id, fileName: '', title: '', artist: '', album: '', genre: '', duration: 0, mime: '', size: 0, addedAt: 0, status: 'ready', persisted: false };
   }
 
   // ───────────────────────────── transitions ─────────────────────────────
   private planFor(a: TrackRecord, b: TrackRecord, mode: PlanMode, fromPos: number, rateA: number): TransitionPlan {
-    const s = this.host.getSettings();
-    return planTransition({
-      a, b, fromPos, rateA, mode, personality: s.personality, tempoMatch: s.tempoMatch, eqMix: s.eqMix, keyAware: s.keyAware,
-    });
+    try {
+      const s = this.host.getSettings();
+      return planTransition({
+        a, b, fromPos, rateA, mode, personality: s.personality, tempoMatch: s.tempoMatch, eqMix: s.eqMix, keyAware: s.keyAware,
+      });
+    } catch (e) {
+      this.fault('planTransition', e);
+      return this.safePlan(a, b, mode, fromPos);
+    }
+  }
+
+  /** The simplest mix there is: a plain equal-power crossfade, no tempo or EQ tricks. Used when planning throws. */
+  private safePlan(a: TrackRecord, b: TrackRecord, mode: PlanMode, fromPos: number): TransitionPlan {
+    const dur = a.analysis?.duration || a.duration || 0;
+    const secs = mode === 'auto' ? 6 : 2.5;
+    const at = mode === 'auto' ? Math.max(fromPos + 0.5, (dur > 0 ? dur : fromPos + 30) - secs - 3) : fromPos + 0.05;
+    return { kind: 'crossfade', aMixStart: at, duration: secs, bStart: b.analysis?.trimStart ?? 0, bRate: 1, octave: 1, phaseLock: false, eq: false, keyDistance: null, note: 'Safe crossfade (the planner was unavailable)' };
   }
 
   private planSig(): string {
@@ -688,6 +726,16 @@ export class AutoDJEngine {
 
   private kickB(tx: Tx) {
     if (this.tx !== tx || tx.bPlaying || this.status !== 'playing') return;
+    // never hand over to a source that isn't verified: if the incoming deck went bad, keep the current track
+    const to = tx.to;
+    if (!to.ready || to.el.error || to.el.readyState < 2) {
+      this.health.incomingRejected++;
+      const bad = tx.toTrack.id;
+      this.abortTx(true);
+      this.plan = null;
+      this.host.onTrackError(bad, 'The next track stopped being playable, so it was skipped.');
+      return;
+    }
     tx.bPlaying = true;
     void tx.to.el.play().catch(() => this.abortTx(true));
   }
@@ -804,8 +852,46 @@ export class AutoDJEngine {
     const A = this.active;
     if (!A || !A.trackId) return;
     if (this.fxHold) return; // a studio brake / spin owns the deck's speed
-    if (this.tx) { this.tickTx(this.tx, this.ctx.currentTime); return; }
-    this.tickIdle(A, dt);
+    try { this.watchdog(A); } catch (e) { this.fault('watchdog', e); }
+    try {
+      if (this.tx) { this.tickTx(this.tx, this.ctx.currentTime); return; }
+      this.tickIdle(A, dt);
+    } catch (e) {
+      // whatever went wrong in planning / preparing the next track, the audible deck keeps playing
+      this.fault('tick', e);
+      if (this.tx && !this.tx.started) this.abortTx(true);
+    }
+  }
+
+  /**
+   * Playback health: wake a suspended AudioContext and rescue a stalled deck.
+   * A stall = the audible element should be advancing but its clock has not moved for 3 s.
+   */
+  private watchdog(A: Deck) {
+    const ctx = this.ctx!;
+    const nowMs = performance.now();
+    if (ctx.state !== 'running' && nowMs - this.lastCtxCheck > 1000) {
+      this.lastCtxCheck = nowMs;
+      void ctx.resume().then(() => { if (ctx.state === 'running') this.health.ctxResumes++; }).catch(() => undefined);
+    }
+    const el = A.el;
+    if (!A.ready || el.paused || el.ended || this.tx?.started) { this.watch.pos = -1; return; }
+    if (this.watch.pos < 0 || Math.abs(el.currentTime - this.watch.pos) > 0.05 * Math.max(0.1, el.playbackRate)) {
+      this.watch = { pos: el.currentTime, at: nowMs, tries: 0 };
+      return;
+    }
+    const stalledFor = nowMs - this.watch.at;
+    if (stalledFor < 3000 || ctx.state !== 'running') return;
+    this.watch.at = nowMs; // one attempt per 3 s
+    this.watch.tries++;
+    if (this.watch.tries === 1) { void el.play().catch(() => undefined); return; }
+    // second attempt: re-attach the same source at the same spot (no new decoding of anything else)
+    if (A.url && this.watch.tries <= 3) {
+      const t = el.currentTime, rate = A.baseRate;
+      el.src = A.url; el.load();
+      const onReady = () => { el.removeEventListener('canplay', onReady); try { el.currentTime = t; el.playbackRate = rate; } catch { /* ignore */ } void el.play().catch(() => undefined); this.health.stallsRecovered++; };
+      el.addEventListener('canplay', onReady);
+    }
   }
 
   private tickIdle(A: Deck, dt: number) {
@@ -814,7 +900,7 @@ export class AutoDJEngine {
     const dur = isFinite(A.el.duration) ? A.el.duration : Infinity;
     const track = this.host.getTrack(A.trackId!);
     if (!track) return;
-    const nxt = this.host.peekNext(A.trackId!);
+    const nxt = this.peek(A.trackId!);
     void ctx;
     const other = this.decks![1 - A.idx];
 
@@ -850,7 +936,15 @@ export class AutoDJEngine {
       A.baseRate = this.glided(A.baseRate, dt);
       A.el.playbackRate = A.baseRate;
     }
-    if (dtMix <= ARM_AHEAD) this.arm(plan, A, other, track, nxt, 'auto');
+    if (dtMix <= ARM_AHEAD) {
+      try { this.arm(plan, A, other, track, nxt, 'auto'); }
+      catch (e) {
+        this.fault('arm', e);
+        this.abortTx(true);
+        try { this.health.safeMixes++; this.arm(this.safePlan(track, nxt, 'auto', t), A, other, track, nxt, 'auto'); }
+        catch (e2) { this.fault('arm-fallback', e2); this.abortTx(true); this.plan = { forId: nxt.id, sig: '', plan: { ...plan, aMixStart: Infinity } }; }
+      }
+    }
     void ctx;
   }
 

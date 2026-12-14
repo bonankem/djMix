@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsx tests/analysis.test.ts && tsx tests/plan.test.ts && tsx tests/output.test.ts && tsx tests/compat.test.ts && tsx tests/phase3.test.ts && tsx tests/phase4.test.ts"
+    "test": "tsx tests/analysis.test.ts && tsx tests/plan.test.ts && tsx tests/output.test.ts && tsx tests/compat.test.ts && tsx tests/phase3.test.ts && tsx tests/phase4.test.ts && tsx tests/phase6.test.ts"
   },
   "dependencies": {
     "react": "^18.3.1",

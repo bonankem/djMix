@@ -66,7 +66,29 @@ export interface TrackRecord {
   error?: string;
   /** Whether the audio blob is saved in this browser (IndexedDB) so it survives reload. */
   persisted: boolean;
+  /** Small list thumbnail (≈96 px) for fast library rendering; `artwork` is the larger player image. */
+  thumb?: string;
+  // ── folder import (originals are never moved or modified; these only describe where they live) ──
+  /** Library root the file was imported from (see useLibrary.roots). */
+  rootId?: string;
+  /** Path relative to the chosen folder, using "/" (includes the file name). */
+  path?: string;
+  /** Top-level collection derived from the folder structure (e.g. "Party Songs"). */
+  collection?: string;
+  /** Category / genre derived from the sub-folder (e.g. "Amapiano"). Kept even when the tag says otherwise. */
+  category?: string;
+  /** Folder path below the collection (e.g. "Amapiano/Old"). */
+  folder?: string;
+  /** Genre the user typed in; wins over folder and tag. */
+  genreUser?: string;
+  lastPlayed?: number;
+  fileModified?: number;
+  /** Tags / duration / thumbnail still to be read in the background. */
+  needsMeta?: boolean;
 }
+
+/** The genre shown and used for matching: your edit, else the folder it lives in, else the file's own tag. */
+export const genreOf = (t: Pick<TrackRecord, 'genre' | 'category' | 'genreUser'>): string => (t.genreUser || t.category || t.genre || '').trim();
 
 export interface TransitionRecord {
   id: string;

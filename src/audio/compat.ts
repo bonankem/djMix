@@ -1,5 +1,5 @@
 import type { Analysis, TrackRecord } from '../types';
-import { CURVE_STEP } from '../types';
+import { CURVE_STEP, genreOf } from '../types';
 import { camelotDistance } from './camelot';
 
 /**
@@ -131,7 +131,7 @@ export function scoreCompat(a: TrackRecord, b: TrackRecord): Compat {
   parts.push(hasBeat(A) && hasBeat(B) ? mk('grid', 'Beat grid & phrase alignment', clamp(conf * 115), `Grid confidence ${(A.beatConfidence * 100).toFixed(0)} % / ${(B.beatConfidence * 100).toFixed(0)} %`) : mk('grid', 'Beat grid & phrase alignment', null, 'No reliable beat grid'));
 
   // genre (file tags)
-  const gs = genreScore(a.genre, b.genre);
+  const gs = genreScore(genreOf(a), genreOf(b));
   parts.push(gs === null ? mk('genre', 'Genre', null, 'Genre tag missing') : mk('genre', 'Genre', gs, gs > 60 ? `Both tagged “${b.genre}”-like` : `${a.genre} → ${b.genre} (a deliberate genre change)`));
 
   // loudness

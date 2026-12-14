@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { engine, useStore } from './store/useStore';
 import { collectDropped, pickFiles } from './lib/picker';
+import { pickAndScanFolder, scanDropped } from './lib/importer';
+import { ImportDialog, ReconnectBanner } from './components/ImportDialog';
 import { fmtTime } from './lib/format';
 import { useHotkeys, useMediaSession } from './hooks';
 import { Drawer } from './components/Drawer';
@@ -100,7 +102,7 @@ function MiniBar() {
 
 export default function App() {
   const hydrated = useStore((s) => s.hydrated);
-  const hasTracks = useStore((s) => s.queue.length > 0);
+  const hasTracks = useStore((s) => { if (s.queue.length > 0) return true; for (const _ in s.tracks) return true; return false; });
   const importFiles = useStore((s) => s.importFiles);
   const hydrate = useStore((s) => s.hydrate);
   const [panel, setPanel] = useState<null | 'settings' | 'history' | 'fetch' | 'devices' | 'music'>(null);
@@ -132,7 +134,9 @@ export default function App() {
     const drop = async (e: DragEvent) => {
       if (!isFiles(e)) return;
       e.preventDefault(); depth = 0; setDragging(false);
-      const files = await collectDropped(e.dataTransfer!);
+      const dt = e.dataTransfer!;
+      try { if (await scanDropped(dt)) return; } catch { /* fall through to plain files */ }
+      const files = await collectDropped(dt);
       void importFiles(files);
     };
     window.addEventListener('dragenter', enter); window.addEventListener('dragleave', leave);
@@ -167,11 +171,13 @@ export default function App() {
         </div>
       </header>
 
+      <ReconnectBanner />
       <div className={`mx-auto max-w-[1700px] px-3 pt-3 sm:px-5 ${view === 'decks' ? '' : 'hidden'}`}>
         {hydrated && !hasTracks && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-sm ring-1 ring-white/[0.07]">
             <span className="text-white/70">Import your music to load it onto the decks, see BPM / key, and get match scores.</span>
-            <button onClick={async () => importFiles(await pickFiles())} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 active:scale-95"><PlusIcon size={16} /> Import</button>
+            <span className="flex gap-2"><button onClick={async () => importFiles(await pickFiles())} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium ring-1 ring-white/20 active:scale-95"><PlusIcon size={16} /> Songs</button>
+            <button onClick={() => void pickAndScanFolder()} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 active:scale-95"><PlusIcon size={16} /> Folder</button></span>
           </div>
         )}
         <DeckScreen hidden={view !== 'decks'} />
@@ -191,6 +197,7 @@ export default function App() {
       {hasTracks && view === 'auto' && <MiniBar />}
       <Toast />
 
+      <ImportDialog />
       <Drawer open={panel === 'settings'} onClose={close} title="Settings"><SettingsPanel /></Drawer>
       <Drawer open={panel === 'music'} onClose={close} title="All music" wide modeless><AllMusic /></Drawer>
       <Drawer open={studioOpen} onClose={() => setStudio({ open: false })} title="Studio" wide modeless><StudioPanel /></Drawer>

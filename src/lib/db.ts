@@ -39,6 +39,23 @@ export const idb = {
   put: (s: Store, value: unknown, key?: string) => run(s, 'readwrite', (st) => (key === undefined ? st.put(value) : st.put(value, key))),
   delete: (s: Store, key: string) => run(s, 'readwrite', (st) => st.delete(key)),
   clear: (s: Store) => run(s, 'readwrite', (st) => st.clear()),
+  /** Many writes in one transaction (a 3000-track folder import must not open 3000 transactions). */
+  putMany: (s: Store, values: unknown[]) => open().then((db) => new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(s, 'readwrite');
+    const st = tx.objectStore(s);
+    for (const v of values) st.put(v);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
+  })),
+  deleteMany: (s: Store, keys: string[]) => open().then((db) => new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(s, 'readwrite');
+    const st = tx.objectStore(s);
+    for (const k of keys) st.delete(k);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
+  })),
 };
 
 export async function safe<T>(p: Promise<T>): Promise<T | undefined> {

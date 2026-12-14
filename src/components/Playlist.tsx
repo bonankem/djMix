@@ -1,3 +1,4 @@
+import { pickAndScanFolder } from '../lib/importer';
 import { Fragment, useRef, useState } from 'react';
 import { previewTrack, useStore } from '../store/useStore';
 import { useOutput } from '../audio/output';
@@ -157,7 +158,7 @@ export function Playlist() {
         </div>
         <div className="flex items-center gap-1.5">
           <ToolBtn label="Add music" onClick={async () => importFiles(await pickFiles())}><PlusIcon size={16} /><span className="hidden sm:inline">Add music</span></ToolBtn>
-          <ToolBtn label="Folder: add a whole folder" onClick={async () => importFiles(await pickFiles(true))}><FolderIcon size={16} /><span className="hidden lg:inline">Folder</span></ToolBtn>
+          <ToolBtn label="Folder: add a whole folder" onClick={() => void pickAndScanFolder()}><FolderIcon size={16} /><span className="hidden lg:inline">Folder</span></ToolBtn>
           <ToolBtn label="Shuffle upcoming tracks (S)" onClick={shuffle}><ShuffleIcon size={16} /><span className="hidden sm:inline">Shuffle</span></ToolBtn>
           <ToolBtn label="Auto-arrange: let Auto DJ re-sequence the unlocked tracks" onClick={autoArrange} accent><SparkIcon size={16} /><span className="hidden sm:inline">Auto-arrange</span></ToolBtn>
         </div>

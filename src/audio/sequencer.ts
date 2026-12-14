@@ -1,4 +1,5 @@
 import type { Analysis, TrackRecord } from '../types';
+import { genreOf } from '../types';
 import { camelotDistance } from './camelot';
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -41,7 +42,7 @@ export function scoreTransition(a: TrackRecord, b: TrackRecord, slot: number, ke
   if (A && B) {
     energy = clamp(0.6 * (1 - Math.abs(A.energy - B.energy) / 0.4) + 0.4 * (1 - Math.abs(B.energy - energyTarget(slot)) / 0.5), 0, 1);
   }
-  const genre = genreScore(a.genre, b.genre);
+  const genre = genreScore(genreOf(a), genreOf(b));
   const sameArtist = a.artist && a.artist === b.artist ? 0.06 : 0;
   const total = 0.3 * tempo + (keyAware ? 0.25 : 0.1) * key + 0.22 * energy + 0.13 * genre + 0.1 * 0.5 - sameArtist;
   return { tempo, key, energy, genre, total };

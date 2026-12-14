@@ -23,8 +23,9 @@ export function Artwork({ track, className = '', rounded = 'rounded-lg' }: { tra
     return { hue, heights, initial: (track?.title ?? '♪').trim().charAt(0).toUpperCase() || '♪' };
   }, [track?.id, track?.title, track?.artist, track?.analysis?.peaks]);
 
-  if (track?.artwork) {
-    return <img src={track.artwork} alt="" draggable={false} className={`${className} ${rounded} object-cover bg-ink-700`} />;
+  const img = track?.artwork ?? track?.thumb;
+  if (img) {
+    return <img src={img} loading="lazy"  alt="" draggable={false} className={`${className} ${rounded} object-cover bg-ink-700`} />;
   }
   const { hue, heights, initial } = gen;
   return (
