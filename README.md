@@ -60,7 +60,9 @@ A preview is never sent to the main output: it is blocked (and the Audio devices
 
 ## Screens, All music & compatibility (Phase 2)
 
-**Decks** (default) is the two-deck console (`public/deck.html`, embedded same-origin); **Auto DJ** is the hands-free player. The console stays running when you switch screens. AFTERBEAT owns the library and analysis; songs are loaded onto the decks from **All music** (the deck gets AFTERBEAT's analysed BPM and first-beat grid) or by dropping a file on a deck (it is imported, analysed, then loaded). Limitation: the deck console has its own audio engine, so the headphone/device routing and the Auto-DJ engine do not apply to it yet.
+**Decks** (default) is the native two-deck workstation (`src/workstation/`, engine in `src/audio/dj/`): stacked real-audio waveforms, Deck A | mixer | Deck B, effects/sampler, an **Auto-DJ panel**, and the library along the bottom (it never covers the decks and can be resized). **Player** is the hands-free queue player. Both share one `AudioContext` and the same output routing (main/headphone devices, split mode, cue mix). Songs load from the library (double-click, A/B buttons, drag) into the deck that is not live, or by dropping files on a deck.
+
+**Auto-DJ** (header *Autopilot* button or the panel) really operates the decks: it finds the playing deck, picks the next song (compatibility of tempo/key/energy/genre plus the chosen vibe), loads it onto the idle deck, plans a hand-over at a phrase boundary, starts the incoming deck beat-matched (tempo within ±8 %, beats phase-locked), moves the crossfader and swaps the bass, then repeats. Songs do not all play start to finish: play length varies by vibe, energy and chance (or pick Short/Medium/Long/Full), and an incoming song can come in past its intro, at its drop, at its first vocal or at its high-energy section. The panel shows the real state (selecting, loading, preparing, waiting for the phrase boundary, mixing…), the next song and why it was chosen, the plan and a countdown. You can pause it, skip, lock or choose the next song (the library has a NEXT button), and switch it off at any moment: nothing is paused or cut, the decks are yours at once. Tempo changes and beat alignment glide; they never jump.
 
 **All music** (header) is a non-blocking drawer: search (title, artist, album, genre, BPM, key), filters (match quality, BPM range, key, energy, genre, recently added/played, not analysed), sorting, 🎧 private preview, load to deck A/B (or Next/Now in Auto DJ), multi-select → "Play these next". Virtualised list. There are no playlists yet.
 
@@ -69,6 +71,10 @@ BPM (22%, half/double-time aware) · key (18%, Camelot distance) · energy progr
 Hard clashes cap the score (tempo clash ≤ 55 %, key clash ≤ 65 %). Colour bands: green 85+, light green 70–84, orange 50–69, red <50. "Best overall" ranks by score × transition-window quality, so a track with no clean entry loses to a slightly lower one with room to mix. Categories: best overall / BPM / harmonic / energy / vocal-safe / most creative. Tap a % for the breakdown.
 
 Not done yet: genre *estimation from audio* (tags only), phrase-level structure labels beyond intro/outro (verse/chorus/drop), true vocal detection, incremental/worker scoring (scoring runs on the main thread; fine for thousands of tracks, revisit for very large libraries).
+
+**Drum machine** (the *DRUMS* button next to the library switch): 14 individually playable pads (kick, snare, clap, closed/open hat, low/high tom, rimshot, crash, ride, percussion, shaker, conga, bongo) on the keyboard (A S D F G H J K L Q W E R T by default, remappable; Shift = soft; ` mutes) or the mouse/touch (click lower on a pad = harder). Six synthesised kits (acoustic, electronic, afrobeat, amapiano, house, hip-hop) are rendered once and preloaded; any pad can take a local audio file. The drums have their own bus, so their volume never moves a deck and many simultaneous hits cannot clip. LOCK snaps hits to the playing deck's 16ths (never more than 45 ms) and makes the optional pattern view (step grid, record, swing, saved patterns) follow the deck tempo.
+
+**Skips are hidden**: seeking inside a playing song (deck overview click, memory/hot cues, jump ±beats, Player scrubbing) cross-fades the old and new spots under a rising/falling sweep, and ordinary seeks land in time with the beat. *SKIP FX* switches it off.
 
 ## Shortcuts
 `Space` play/pause · `→`/`N` next · `←`/`P` previous · `↑↓` volume · `M` mute · `S` shuffle · `A` auto-arrange · `H` history · `,` settings
@@ -111,7 +117,7 @@ Open it with **Studio** in the header or the quick-tool buttons under the player
 - Browsers can't play audio backwards, so Backspin is an approximation (speed drop, jump back two bars, scratch sound). Vinyl/tape stop and brake change the real deck speed and are refused during a transition.
 - Beat sync relies on media-element position, which is accurate to a few ms, not sample-locked.
 - Vocal avoidance uses the mid-range vocal proxy, not true vocal detection.
-- The Decks console (iframe) has its own audio engine, so the Studio only works with Auto DJ.
+- The Studio (drums, tags, FX) applies to the Player's Auto DJ engine, not to the deck workstation.
 - There are no named playlists in the app, so tag "assignment" is by collection.
 
 ## Polish, accessibility and reliability (Phase 5)

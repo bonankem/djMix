@@ -3,7 +3,6 @@ import { useView } from '../store/useView';
 import { setAutopilot } from '../lib/autopilot';
 import { studio } from '../audio/studio/studio';
 import { DRUM_KEYS } from '../hooks';
-import { Artwork } from './Artwork';
 
 /** Header switch. Works from any screen and carries on from what is playing: it is not another mode. */
 export function AutopilotButton() {
@@ -16,21 +15,16 @@ export function AutopilotButton() {
   );
 }
 
-/** Small bar while Autopilot is on and you are on another screen: what's playing, skip, and off. */
+/** Compact header chip while Autopilot is flying on the Decks screen: what is playing, skip, and take over. */
 export function AutopilotBar() {
   const on = useView((s) => s.autopilot);
   const view = useView((s) => s.view);
   const track = useStore((s) => (s.currentId ? s.tracks[s.currentId] : undefined));
-  if (!on || view === 'auto') return null;
+  if (!on || view !== 'auto') return null; // on the Decks screen the Auto-DJ panel shows everything
   return (
-    <div className="fixed bottom-4 left-1/2 z-30 flex w-[min(92vw,460px)] -translate-x-1/2 items-center gap-3 rounded-2xl bg-ink-900/95 px-3 py-2 shadow-2xl ring-1 ring-lime/40 backdrop-blur-xl">
-      {track && <Artwork track={track} className="h-10 w-10 shrink-0" />}
-      <div className="min-w-0 flex-1">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-lime">Autopilot</div>
-        <div className="truncate text-[13px] font-medium">{track?.title ?? 'Starting…'}</div>
-      </div>
-      <button onClick={() => void engine.next()} className="h-9 rounded-full px-3 text-[12.5px] ring-1 ring-white/15 hover:bg-white/10">Next</button>
-      <button onClick={() => void setAutopilot(false)} className="h-9 rounded-full bg-white px-3 text-[12.5px] font-semibold text-ink-950">Take over</button>
+    <div className="hidden min-w-0 max-w-[340px] items-center gap-2 rounded-full bg-lime/10 py-1 pl-3 pr-1 ring-1 ring-lime/40 lg:flex" role="status">
+      <span className="min-w-0 truncate text-[12.5px]"><b className="mr-1.5 text-[10.5px] uppercase tracking-wider text-lime">Auto</b>{track?.title ?? 'Starting…'}</span>
+      <button onClick={() => void engine.next()} className="h-7 shrink-0 rounded-full px-2.5 text-[12px] ring-1 ring-white/15 hover:bg-white/10">Next</button>
     </div>
   );
 }

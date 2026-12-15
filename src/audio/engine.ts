@@ -1,9 +1,11 @@
+import { whoosh } from './skipfx';
 import type { Settings, TrackRecord, TransitionRecord } from '../types';
 import {
   BASS_CUT_DB, beatPhase, fadeInGain, fadeOutGain, hasGrid, inHighDb, inLowDb, matchTempo, outHighDb, outLowDb,
   phaseError, planTransition, type PlanMode, type TransitionPlan,
 } from './transition';
 import { output } from './output';
+import { sharedContext } from './context';
 import { mediaProblem } from './mediaCheck';
 
 /**
@@ -141,8 +143,7 @@ export class AutoDJEngine {
   // ───────────────────────────── setup ─────────────────────────────
   private init() {
     if (this.ctx) return;
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx({ latencyHint: 'playback' });
+    const ctx = sharedContext(); // shared with the deck workstation: one clock, one output routing
     this.ctx = ctx;
     this.volume = ctx.createGain();
     this.volume.gain.value = this.desiredVolume;
@@ -193,14 +194,13 @@ export class AutoDJEngine {
         this.unload(d);
         try { d.trim.disconnect(); d.low.disconnect(); d.mid.disconnect(); d.high.disconnect(); d.fader.disconnect(); } catch { /* already disconnected */ }
       }
-      output.detach();
+      output.release(this.analyser);
       this.onGraph?.(null);
       if (this.fxTimer) clearInterval(this.fxTimer);
       this.fxHold = false;
       this.volume.disconnect(); this.limiter.disconnect(); this.analyser.disconnect();
     }
-    void this.ctx?.close();
-    this.ctx = null;
+    this.ctx = null; // the context itself is shared with the deck workstation and stays open
     this.decks = null;
     this.active = null;
   }
@@ -548,8 +548,22 @@ export class AutoDJEngine {
     this.abortTx(true);
     const tr = this.host.getTrack(this.active.trackId);
     const dur = tr?.analysis?.duration ?? this.active.el.duration;
-    this.active.el.currentTime = clamp(t, 0, Math.max(0, (dur || 0) - 0.5));
+    const el = this.active.el, target = clamp(t, 0, Math.max(0, (dur || 0) - 0.5)), from = el.currentTime;
     this.plan = null;
+    // hide the jump: the sound dips and a sweep (rising forward, falling back) plays over it while the element moves, then it swells back in
+    if (this.ctx && this.status === 'playing' && !el.paused && Math.abs(target - from) > 0.4) {
+      const ctx = this.ctx, v = this.volume.gain, now = ctx.currentTime;
+      v.cancelScheduledValues(now);
+      v.setTargetAtTime(this.desiredVolume * 0.1, now, 0.012);
+      whoosh(ctx, this.volume, target > from ? 1 : -1);
+      window.setTimeout(() => {
+        if (this.active?.el === el) el.currentTime = target;
+        const n = ctx.currentTime;
+        v.cancelScheduledValues(n); v.setTargetAtTime(this.desiredVolume, n + 0.04, 0.06);
+      }, 55);
+      return;
+    }
+    el.currentTime = target;
   }
 
   async next(): Promise<void> {

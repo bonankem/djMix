@@ -1,6 +1,7 @@
 import { engine, placeNext, useStore } from '../store/useStore';
 import { useView, referenceId } from '../store/useView';
-import { deckPositions, fadeOutDecks } from '../components/DeckView';
+import { deckPositions, fadeOutDecks } from '../audio/dj/actions';
+import { autodj } from '../audio/dj/autodj';
 
 const FADE = 2.5; // seconds of overlap when Autopilot takes over from a deck
 
@@ -9,6 +10,11 @@ const FADE = 2.5; // seconds of overlap when Autopilot takes over from a deck
  * (the louder playing deck, or the current Auto DJ song) and keeps choosing and mixing songs until you switch it off.
  */
 export async function setAutopilot(on: boolean): Promise<void> {
+  // On the Decks screen Autopilot is the deck-driving Auto-DJ (visible panel under the waveforms); the Player screen keeps its own engine.
+  if (useView.getState().view === 'decks' || autodj.isOn()) {
+    if (on) await autodj.start(); else autodj.stop();
+    return;
+  }
   const st = useStore.getState();
   if (!on) { useView.setState({ autopilot: false }); engine.pause(); st.notify('Autopilot off. Music paused where it was.'); return; }
   st.updateSettings({ autoDj: true, smartNext: true, loop: true });
