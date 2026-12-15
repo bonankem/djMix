@@ -1,4 +1,4 @@
-// AFTERBEAT Music Fetcher — a small local helper that wraps yt-dlp + ffmpeg.
+// DUMMY BEAT Music Fetcher — a small local helper that wraps yt-dlp + ffmpeg.
 // Listens on 127.0.0.1 only. Nothing is uploaded anywhere; files are saved to a folder you choose.
 import { spawn, execFile } from 'node:child_process';
 import { promises as fs, createReadStream } from 'node:fs';
@@ -99,10 +99,10 @@ async function readBody(req) {
 function pickFolderDialog() {
   return new Promise((resolve, reject) => {
     if (process.platform === 'win32') {
-      const script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Choose where AFTERBEAT saves music'; $d.ShowNewFolderButton=$true; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
+      const script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Choose where DUMMY BEAT saves music'; $d.ShowNewFolderButton=$true; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
       execFile('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: false, timeout: 120000 }, (e, out) => (e ? reject(e) : resolve(out.trim() || null)));
     } else if (process.platform === 'darwin') {
-      execFile('osascript', ['-e', 'POSIX path of (choose folder with prompt "Choose where AFTERBEAT saves music")'], { timeout: 120000 }, (e, out) => resolve(e ? null : out.trim().replace(/\/$/, '')));
+      execFile('osascript', ['-e', 'POSIX path of (choose folder with prompt "Choose where DUMMY BEAT saves music")'], { timeout: 120000 }, (e, out) => resolve(e ? null : out.trim().replace(/\/$/, '')));
     } else {
       execFile('zenity', ['--file-selection', '--directory'], { timeout: 120000 }, (e, out) => resolve(e ? null : out.trim()));
     }

@@ -338,7 +338,7 @@ export function AllMusic() {
               <option value="">Add to playlist…</option>{playlists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}<option value="__new">New playlist…</option>
             </select>
             <button className="h-9 rounded-full px-4 text-[13px] ring-1 ring-white/15 hover:bg-white/10" onClick={() => setEdit({ kind: 'genre', value: '' })}>Set genre</button>
-            <button className="h-9 rounded-full px-4 text-[13px] ring-1 ring-white/15 hover:bg-white/10" onClick={doRemove} title="Removes the entry from AFTERBEAT only. Your files are never deleted.">{scope?.kind === 'playlists' ? 'Remove from playlist' : 'Remove from library'}</button>
+            <button className="h-9 rounded-full px-4 text-[13px] ring-1 ring-white/15 hover:bg-white/10" onClick={doRemove} title="Removes the entry from DUMMY BEAT only. Your files are never deleted.">{scope?.kind === 'playlists' ? 'Remove from playlist' : 'Remove from library'}</button>
             <button className="h-9 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 active:scale-95" onClick={() => { const ids = rows.filter((t) => sel.has(t.id)).map((t) => t.id).reverse(); ids.forEach((id) => lockNext(id)); setSel(new Set()); }}>Play these next</button>
             <button className="h-9 rounded-full px-4 text-[13px] ring-1 ring-white/15 hover:bg-white/10" onClick={() => setSel(new Set())}>Clear</button>
           </span>

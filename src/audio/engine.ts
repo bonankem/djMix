@@ -9,7 +9,7 @@ import { sharedContext } from './context';
 import { mediaProblem } from './mediaCheck';
 
 /**
- * AFTERBEAT audio engine.
+ * DUMMY BEAT audio engine.
  *
  * Two "decks", each an HTMLAudioElement streamed into the Web Audio graph. Streaming (instead of decoding whole
  * files into AudioBuffers) keeps memory flat for long playlists, and `preservesPitch` gives pitch-neutral time

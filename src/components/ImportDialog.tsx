@@ -15,7 +15,7 @@ export function ImportDialog() {
       <div className="space-y-4 p-1 text-sm" data-testid="import-dialog">
         {j.phase === 'idle' && (
           <>
-            <p className="text-white/75">Pick your main music folder once. AFTERBEAT finds every song in it, including all subfolders, and organises them by folder. Your files are only read, never copied, moved or changed.</p>
+            <p className="text-white/75">Pick your main music folder once. DUMMY BEAT finds every song in it, including all subfolders, and organises them by folder. Your files are only read, never copied, moved or changed.</p>
             <button className={`${btn} bg-lime text-ink-950`} onClick={() => void pickAndScanFolder()}>Choose folder</button>
           </>
         )}

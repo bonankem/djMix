@@ -30,7 +30,7 @@ function Brand() {
   return (
     <div className="flex items-center gap-2.5">
       <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#12161b" /><path d="M6.5 19.5v-7M11.5 23.5v-15M16 18v-4M20.5 22.5v-13M25.5 19v-6" stroke="#b6ff3b" strokeWidth="2.6" strokeLinecap="round" /></svg>
-      <h1 className="hidden font-display text-[17px] font-bold tracking-[0.18em] min-[460px]:block">AFTERBEAT</h1><span className="sr-only min-[460px]:hidden">AFTERBEAT, the automatic DJ studio</span>
+      <h1 className="hidden font-display text-[17px] font-bold tracking-[0.18em] min-[460px]:block">DUMMY BEAT</h1><span className="sr-only min-[460px]:hidden">DUMMY BEAT, the automatic DJ studio</span>
     </div>
   );
 }

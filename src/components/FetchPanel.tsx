@@ -83,7 +83,7 @@ export function FetchPanel() {
       {status === 'offline' && (
         <div className="space-y-2 rounded-2xl bg-white/[0.03] p-4 text-sm ring-1 ring-white/[0.07]">
           <b>Music Fetcher isn't available here.</b>
-          <p className="text-white/55">It runs inside the AFTERBEAT dev server. Open the app with <code className="font-mono text-lime">npm run dev</code> (or <code className="font-mono text-lime">npm run preview</code>) and try again.</p>
+          <p className="text-white/55">It runs inside the DUMMY BEAT dev server. Open the app with <code className="font-mono text-lime">npm run dev</code> (or <code className="font-mono text-lime">npm run preview</code>) and try again.</p>
           <button onClick={() => void refresh()} className="rounded-full bg-lime px-4 py-2 text-[13px] font-semibold text-ink-950">Retry</button>
         </div>
       )}

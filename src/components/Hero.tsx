@@ -13,7 +13,7 @@ export function Hero() {
         <span className="bg-gradient-to-r from-lime via-[#d8ff8a] to-lime bg-clip-text text-transparent">Zero DJ stress.</span>
       </h1>
       <p className="mt-6 max-w-xl text-base leading-relaxed text-white/60 sm:text-lg">
-        Import your tracks and press play. AFTERBEAT listens to every song — tempo, key, energy — then blends them together the way a DJ would.
+        Import your tracks and press play. DUMMY BEAT listens to every song — tempo, key, energy — then blends them together the way a DJ would.
       </p>
 
       <div className="mt-10 flex flex-col items-center gap-3 sm:flex-row">

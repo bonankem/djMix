@@ -76,7 +76,7 @@ export function useMediaSession() {
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     navigator.mediaSession.metadata = track
-      ? new MediaMetadata({ title: track.title, artist: track.artist || 'AFTERBEAT', album: track.album || 'AFTERBEAT session', artwork: track.artwork ? [{ src: track.artwork, sizes: '360x360', type: 'image/jpeg' }] : [] })
+      ? new MediaMetadata({ title: track.title, artist: track.artist || 'DUMMY BEAT', album: track.album || 'DUMMY BEAT session', artwork: track.artwork ? [{ src: track.artwork, sizes: '360x360', type: 'image/jpeg' }] : [] })
       : null;
   }, [track?.id, track?.title, track?.artist, track?.artwork]);
   useEffect(() => {

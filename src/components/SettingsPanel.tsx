@@ -34,7 +34,7 @@ export function SettingsPanel() {
   const [usage, setUsage] = useState<string>('');
   useEffect(() => {
     navigator.storage?.estimate?.().then((e) => {
-      if (e.usage !== undefined) setUsage(`${(e.usage / 1048576).toFixed(0)} MB used by AFTERBEAT in this browser`);
+      if (e.usage !== undefined) setUsage(`${(e.usage / 1048576).toFixed(0)} MB used by DUMMY BEAT in this browser`);
     });
   }, [count]);
   return (
@@ -80,7 +80,7 @@ export function SettingsPanel() {
         ))}
       </dl>
 
-      <H>What AFTERBEAT really does</H>
+      <H>What DUMMY BEAT really does</H>
       <div className="space-y-3 px-3 text-xs leading-relaxed text-white/50">
         <p><b className="text-white/75">Measured from your audio:</b> tempo and beat grid (bass-weighted onset analysis), musical key (chroma + Krumhansl–Schmuckler profiles), loudness, energy, silence, intro/outro (from the energy curve) and phrase boundaries (every 16 beats from the estimated downbeat).</p>
         <p><b className="text-white/75">Done in the mix:</b> equal-power crossfades scheduled on the audio clock, tempo matching by pitch-preserving time-stretch, beat phase-locking, bass swap EQ, loudness normalisation and a master limiter.</p>

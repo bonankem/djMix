@@ -2,7 +2,7 @@ import type { Analysis } from '../../types';
 
 /**
  * Beat-grid maths for the deck workstation. Pure functions: no audio, no DOM, unit-tested (tests/dj.test.ts).
- * A grid is only returned when the analysis found a steady beat (same threshold the rest of AFTERBEAT uses), so beat,
+ * A grid is only returned when the analysis found a steady beat (same threshold the rest of DUMMY BEAT uses), so beat,
  * bar and phrase markers are never drawn from a guess.
  */
 export interface Grid {

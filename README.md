@@ -1,6 +1,6 @@
-# AFTERBEAT — The Automatic DJ Studio
+# DUMMY BEAT — The Automatic DJ Studio
 
-Import your music, press **Play**. AFTERBEAT analyses every track and mixes them like a DJ.
+Import your music, press **Play**. DUMMY BEAT analyses every track and mixes them like a DJ.
 Everything runs locally in the browser: no account, no server, no upload.
 
 ```bash
@@ -79,7 +79,7 @@ Not done yet: genre *estimation from audio* (tags only), phrase-level structure 
 ## Shortcuts
 `Space` play/pause · `→`/`N` next · `←`/`P` previous · `↑↓` volume · `M` mute · `S` shuffle · `A` auto-arrange · `H` history · `,` settings
 
-## Extra: Get music (YouTube ? your folder ? AFTERBEAT)
+## Extra: Get music (YouTube ? your folder ? DUMMY BEAT)
 
 A browser page cannot save files or talk to YouTube, so the same dev server also exposes a small API (`server/index.mjs`, no dependencies) that wraps **yt-dlp** and **ffmpeg**. One command runs everything:
 
@@ -133,7 +133,7 @@ Checked in real Edge against the running app (axe-core, phone 390 px / tablet 82
 
 ## Folder import & uninterrupted playback
 
-**Pick your main music folder once.** Use *Import a folder* (start screen, the set toolbar, the header on the deck view) or drop a folder on the window. AFTERBEAT scans every subfolder (hidden and system folders are skipped), shows how it will organise things, then imports in the background.
+**Pick your main music folder once.** Use *Import a folder* (start screen, the set toolbar, the header on the deck view) or drop a folder on the window. DUMMY BEAT scans every subfolder (hidden and system folders are skipped), shows how it will organise things, then imports in the background.
 
 - `Music/Party Songs/Amapiano/song.mp3` becomes collection **Party Songs**, genre **Amapiano** (the folder genre wins over the file's tag; you can change either). Deeper folders keep their full path. If the folder you chose is itself one collection, choose *It is one collection* in the dialog.
 - Original paths and file names are stored with each song. Files are **only read**: never copied, moved, renamed or modified. Removing a song from the library never deletes a file.
@@ -166,7 +166,7 @@ Honest caveats: the last full pass of the failure-injection group had one timing
 
 ### Limits (please read)
 - **Folder access after a reload.** Chromium browsers (Chrome, Edge) remember the folder, but ask for permission again after a restart. Your library is still there; press **Reconnect** once. Other browsers cannot keep folder access at all: they use a plain folder chooser, the files exist only for that session, and choosing the folder again reconnects the library without duplicating anything.
-- If you move or rename files outside AFTERBEAT, those songs show an error until you re-import the folder.
+- If you move or rename files outside DUMMY BEAT, those songs show an error until you re-import the folder.
 - Real Bluetooth hardware was **not** tested. The device-loss test simulates the browser reporting the device missing; a real headset can still add its own latency or drop audio that no web page can see.
 - Background tabs and sleeping computers are throttled by the browser/OS; very long sessions in a hidden tab are not guaranteed. The 120 s session above is not a multi-hour soak.
 - "Zero interruption" means no gap was observed in these tests; it cannot be promised for every file, disk or device.

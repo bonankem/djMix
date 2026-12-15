@@ -1,5 +1,5 @@
 /**
- * Turns a folder layout into AFTERBEAT collections and genres. Pure, so it is unit-tested.
+ * Turns a folder layout into DUMMY BEAT collections and genres. Pure, so it is unit-tested.
  *
  *   mode 'parents'    Music/Party Songs/Amapiano/x.mp3   → collection "Party Songs", genre "Amapiano"
  *   mode 'collection' Party Songs/Amapiano/x.mp3 (picked "Party Songs") → collection "Party Songs", genre "Amapiano"

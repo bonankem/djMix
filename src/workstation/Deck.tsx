@@ -73,6 +73,53 @@ function Overview({ unit }: { unit: DeckUnit }) {
   );
 }
 
+/** The spinning platter: turns with the song (33⅓ rpm × tempo; backwards in a backspin). Drag the middle to scratch, the outer ring to nudge the speed. */
+function Platter({ unit, size }: { unit: DeckUnit; size: number }) {
+  const spin = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ mode: 'scratch' | 'bend'; a: number } | null>(null);
+  const color = DECK_COLOR[unit.id];
+  let last = '';
+  useFrame(() => {
+    const el = spin.current;
+    if (!el) return;
+    const deg = ((unit.getPos() * 200) % 360).toFixed(1);   // 200°/s = 33⅓ rpm; follows the real playhead, so scratches and brakes show
+    if (deg !== last) { last = deg; el.style.transform = `rotate(${deg}deg)`; }
+  });
+  const angle = (e: React.PointerEvent<HTMLDivElement>) => { const r = e.currentTarget.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2); };
+  const end = () => { const d = drag.current; drag.current = null; if (!d) return; if (d.mode === 'scratch') unit.scratchEnd(); else unit.setBend(0); };
+  return (
+    <div
+      role="img" aria-label={`Deck ${unit.id} platter. Drag the middle to scratch, the outer ring to nudge the speed.`} title="Spinning platter: drag the middle to scratch, drag the outer ring to speed up or slow down"
+      className="relative shrink-0 cursor-grab touch-none rounded-full active:cursor-grabbing"
+      style={{ width: size, height: size, background: 'radial-gradient(circle,#222 0 18%,#101114 19% 70%,#1b1d24 71% 80%,#0c0d10 81%)', border: '3px solid #2d3140', boxShadow: '0 0 0 2px #000,0 0 18px #0008' }}
+      onPointerDown={(e) => {
+        if (!unit.loaded) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const r = e.currentTarget.getBoundingClientRect();
+        const d = Math.hypot(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2) / (r.width / 2);
+        drag.current = { mode: d > 0.8 ? 'bend' : 'scratch', a: angle(e) };
+        if (drag.current.mode === 'scratch') unit.scratchStart();
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        const a = angle(e);
+        let da = a - d.a; if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI;
+        d.a = a;
+        if (d.mode === 'scratch') unit.scratchMove((da / (2 * Math.PI)) * 1.8);
+        else unit.setBend(Math.max(-0.3, Math.min(0.3, da * 2)));
+      }}
+      onPointerUp={end} onPointerCancel={end}
+    >
+      <div ref={spin} className="absolute inset-0 rounded-full">
+        <span className="absolute left-1/2 top-[6%] h-[18%] w-1 -translate-x-1/2 rounded-sm" style={{ background: color }} />
+        <span className="absolute inset-[36%] rounded-full opacity-85" style={{ background: color }} />
+      </div>
+      <span className="pointer-events-none absolute inset-0 rounded-full border-[10px] border-white/[0.06]" />
+    </div>
+  );
+}
+
 export function Deck({ id }: { id: DeckId }) {
   const s = useDJ((x) => x[id]);
   const easy = useDJ((x) => x.ui.easy);
@@ -191,6 +238,7 @@ export function Deck({ id }: { id: DeckId }) {
           </div>}
         </div>
 
+        <div className="flex shrink-0 items-center"><Platter unit={unit} size={easy ? 120 : 104} /></div>
         {/* cues + loops */}
         {easy ? <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 text-[12.5px] text-white/60"><span><b className="text-white/85">CUE</b> goes back to the start point · <b className="text-white/85">SYNC</b> matches the other deck's beat.</span><span>Click the long wave above to jump to any part of the song.</span></div> : <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="grid grid-cols-4 gap-1.5" role="group" aria-label={`Deck ${id} hot cues`}>{Array.from({ length: 8 }, (_, i) => pad(i))}</div>

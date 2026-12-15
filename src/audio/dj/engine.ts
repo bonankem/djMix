@@ -758,7 +758,7 @@ export class DJEngine {
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
       const blob = new Blob(chunks, { type: rec.mimeType }), a = document.createElement('a');
-      a.href = URL.createObjectURL(blob); a.download = `afterbeat-mix-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`; a.click();
+      a.href = URL.createObjectURL(blob); a.download = `dummybeat-mix-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       this.recorder = null; this.emit(); notify('Mix saved to your downloads.');
     };
@@ -802,7 +802,7 @@ export class DJEngine {
     if (key !== this.pubKey || performance.now() - this.lastPublish > 400) { this.pubKey = key; this.publishView(); }
   }
   private pubKey = '';
-  /** The rest of AFTERBEAT (recommendations, Autopilot) reads what the decks are doing from the view store. */
+  /** The rest of DUMMY BEAT (recommendations, Autopilot) reads what the decks are doing from the view store. */
   private publishView() {
     this.lastPublish = performance.now();
     const slot = (u: DeckUnit) => ({ id: u.trackId, playing: u.playing, loaded: u.loaded, name: u.name, pos: u.getPos(), dur: u.dur, rate: u.rate });

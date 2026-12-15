@@ -128,7 +128,7 @@ export const useStore = create<State>((set, get) => ({
   async importFiles(files) {
     const audio = files.filter(isAudioFile);
     const skipped = files.length - audio.length;
-    if (!audio.length) { get().notify('No audio files found. AFTERBEAT plays MP3, WAV, M4A, AAC and OGG.', 'error'); return; }
+    if (!audio.length) { get().notify('No audio files found. DUMMY BEAT plays MP3, WAV, M4A, AAC and OGG.', 'error'); return; }
     set((s) => ({ importing: s.importing + audio.length }));
     let dupes = 0;
     for (const f of audio) {

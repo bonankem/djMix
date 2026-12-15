@@ -7,7 +7,7 @@ export function HistoryPanel() {
   const transitions = useStore((s) => s.transitions);
   const tracks = useStore((s) => s.tracks);
   if (!transitions.length) {
-    return <p className="rounded-2xl bg-white/[0.03] p-5 text-sm leading-relaxed text-white/50 ring-1 ring-white/[0.06]">No transitions yet. Press play — every mix AFTERBEAT performs is logged here with how it was done.</p>;
+    return <p className="rounded-2xl bg-white/[0.03] p-5 text-sm leading-relaxed text-white/50 ring-1 ring-white/[0.06]">No transitions yet. Press play — every mix DUMMY BEAT performs is logged here with how it was done.</p>;
   }
   return (
     <ol className="space-y-2">
