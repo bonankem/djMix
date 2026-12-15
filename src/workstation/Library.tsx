@@ -61,7 +61,7 @@ const Row = memo(function Row({ t, c, selected, cols, wide, onDeck, live, previe
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="truncate font-medium">{t.title}</span>
         <span className="truncate text-[12px] text-white/55">{t.artist}</span>
-        {plays > 0 && <span className="shrink-0 rounded bg-sky-400/20 px-1.5 text-[10.5px] font-bold tracking-wide text-sky-200" title={`Auto-DJ has played this ${plays} time${plays > 1 ? 's' : ''}`}>PLAYED{plays > 1 ? ` ×${plays}` : ''}</span>}
+        {plays > 0 && <span className="shrink-0 rounded bg-sky-400/20 px-1.5 text-[10.5px] font-bold tracking-wide text-sky-200" title={`Played ${plays} time${plays > 1 ? 's' : ''}`}>PLAYED{plays > 1 ? ` ×${plays}` : ''}</span>}
         {err && <span className="shrink-0 truncate text-[11.5px] text-red-300" title={t.error}>{t.error}</span>}
       </span>
       <span className={`text-right font-mono text-[12.5px] tabular-nums ${a ? (hasGrid(t) ? 'text-white/90' : 'text-white/40') : 'text-amber-200/70'}`} title={a && !hasGrid(t) ? 'No steady beat found' : undefined}>{bpm}</span>

@@ -9,6 +9,7 @@ import { barBeat, beatLen, beatPos, beatLoop, gridOf, matchRate, phaseDiff, rang
 import { faderCurve, isLive, pickSafeDeck, xfGains, otherDeck, type DeckId, type XfCurve } from './safe';
 import { playSample } from './fx';
 import { FxSlot, type FxHost } from './effects';
+import { markPlayed } from './plays';
 import { emptyDeck, useDJ, type DeckSnap, type HotCue, type MixerSnap } from './store';
 import { getMem, loadMemory, setMem } from './memory';
 import { startTicker } from './ticker';
@@ -154,7 +155,7 @@ export class DeckUnit implements FxHost {
   /** Called once the audio and waveform of a track are ready. */
   attach(trackId: string, buf: AudioBuffer, wave: Waveform, name: string) {
     this.pause(); this.killSrc();
-    this.trackId = trackId; this.buf = buf; this.rev = null; this.wave = wave; this.name = name;
+    this.countedFor = null; this.trackId = trackId; this.buf = buf; this.rev = null; this.wave = wave; this.name = name;
     this.phase = 'ready'; this.note = ''; this.error = '';
     this.offset = 0; this.cue = 0; this.loop = { on: false, s: 0, e: 0 }; this.sync = false; this.pitch = 0; this.bend = 0;
     this.hot = Array(8).fill(null); this.padIds.clear(); this.seeded = false; this.trimTouched = false; this.lastAnalysis = undefined;
@@ -220,12 +221,14 @@ export class DeckUnit implements FxHost {
     s.onended = null; try { s.stop(); } catch { /* already stopped */ } s.disconnect(); try { g?.disconnect(); } catch { /* gone */ }
   }
 
+  private countedFor: string | null = null;
   play() {
     if (!this.buf || this.playing) return;
     void this.eng.resume();
     if (this.offset >= this.dur - 0.05) this.offset = this.cue;
     this.startSrc();
     this.playing = true;
+    if (this.trackId && this.countedFor !== this.trackId) { this.countedFor = this.trackId; markPlayed(this.trackId); } // once per load, whoever pressed play
     if (this.sync) this.alignPhase(true);
     this.eng.emit();
   }
