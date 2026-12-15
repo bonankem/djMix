@@ -113,8 +113,7 @@ Open it with **Studio** in the header or the quick-tool buttons under the player
 - Vocal avoidance uses the mid-range vocal proxy, not true vocal detection.
 - The Decks console (iframe) has its own audio engine, so the Studio only works with Auto DJ.
 - There are no named playlists in the app, so tag "assignment" is by collection.
-#   d j M i x  
- 
+
 ## Polish, accessibility and reliability (Phase 5)
 
 Checked in real Edge against the running app (axe-core, phone 390 px / tablet 820 px / desktop, soak and large-library runs):
@@ -125,3 +124,43 @@ Checked in real Edge against the running app (axe-core, phone 390 px / tablet 82
 - **Reliability:** corrupt, empty and non-audio files are rejected or marked failed with a message and never block playback; files without tags get a readable title from the file name; 40 rapid skips leave no leaked object URLs; a 100 s soak with energetic mixes, drums, effects and stutter bursts completed 8 automatic transitions with no stall, no freeze, no leak and a flat heap.
 
 **Still true:** background tabs may throttle timers (the drum scheduler uses a 0.2 s look-ahead, so a hidden tab that is not playing audio could drop steps); the Decks console keeps its own audio engine; Bluetooth latency and dual-output behaviour depend on the OS and browser.
+
+## Folder import & uninterrupted playback
+
+**Pick your main music folder once.** Use *Import a folder* (start screen, the set toolbar, the header on the deck view) or drop a folder on the window. AFTERBEAT scans every subfolder (hidden and system folders are skipped), shows how it will organise things, then imports in the background.
+
+- `Music/Party Songs/Amapiano/song.mp3` becomes collection **Party Songs**, genre **Amapiano** (the folder genre wins over the file's tag; you can change either). Deeper folders keep their full path. If the folder you chose is itself one collection, choose *It is one collection* in the dialog.
+- Original paths and file names are stored with each song. Files are **only read**: never copied, moved, renamed or modified. Removing a song from the library never deletes a file.
+- Duplicates (same name, size and modified time) are skipped. Choosing the same folder again adds only what is new, which is also how an interrupted import is resumed.
+- Unsupported or unreadable files are listed with their path and the reason. Formats a browser cannot decode (for example WMA) are counted separately from non-music files.
+- *All music* now has Folders, Collections, Genres, Artists, Albums, Recently added, Recently played and Playlists. You can rename a collection, set a genre, build playlists (a song can be in many; they store ids only) and remove entries.
+- Songs from folder imports live in the library, not in the play queue. Auto DJ draws on the whole library, and *Play* with an empty queue starts from it.
+
+### How it stays fast
+Tags, duration and a 96 px thumbnail are read in a worker, in the background, and cached in IndexedDB. The library list is virtualised. Nothing is decoded to show the library. Beat/key analysis runs afterwards in the existing analysis worker: the song that is playing and the queue first, the rest of the library after, and background work waits during the seconds in which a track is loading or a mix is running. You can play before analysis finishes.
+
+### Zero-interruption playback: what is guaranteed, and how it was tested
+- The incoming track is loaded on the idle deck and verified (file opened, decodable, ready) before anything is handed over. A track that fails to open or decode is marked and skipped; the current track is never replaced by it.
+- If the transition planner throws or returns unusable numbers, a plain equal-power crossfade is used. If nothing playable is ready, the current track plays to its natural end. When the queue has nothing left, Auto DJ picks another playable library song.
+- A watchdog resumes a suspended AudioContext and restarts a stalled deck. Import, analysis, search, recommendations and every panel run in isolation: an exception in one is contained (panels are wrapped so a drawing error cannot unmount the app and stop the music).
+- Tested in Edge against the production build (`tests/e2e/folder-import.e2e.mjs`, 54 checks): 1,200 songs in 120 nested folders imported while music played (no gap, longest main-thread task under 300 ms); duplicates; an import cancelled and resumed to exactly the right total; corrupt, empty, unsupported and hidden files; reload with folder handles restored; a missing permission and the Reconnect flow; a corrupt next track, a next track that cannot be opened, a 9 s slow load, a planner that throws on damaged data, a suspended AudioContext, an externally paused deck, an output device disappearing, removal of the playing song; and a 120 s library-driven session (56 transitions) with no gap and no memory growth.
+
+### Second test pass (reliability.e2e.mjs) — what it found and what is verified
+`tests/e2e/reliability.e2e.mjs` (+ `gen-fixtures.mjs`) drives the production build in real Edge and measures **actual silence on the master output** (an analyser at the end of the engine graph) while the engine reports "playing". It is separate from `npm test`; its header explains how to run it.
+
+Bugs it found, now fixed:
+- A **truncated file** fired `canplay`, was mixed in, and left the engine "playing" in silence. Incoming files are now checked against the analysed length (`src/audio/mediaCheck.ts`) and rejected before they can be heard.
+- If the system paused the audible element (audio focus, headset/media key), the watchdog ignored it. It now asks the element to play again a few times, then shows the real paused state.
+- Background analysis did O(library) work per song and wrote the store twice per song. It now walks a cursor list and writes in half-second batches; Music Mode search over 2,400 songs dropped from ~650–1000 ms to ~110–430 ms per query.
+- Folder import now sizes its batches to a time budget (longest main-thread task during a 2,406-file import: 134–157 ms, was ~770 ms measured around the same step).
+
+Passing in that run (Edge, headless, synthetic WAV fixtures): 2,406 files / 14-level nesting / duplicates / empty, corrupt and unsupported files / interrupted-then-resumed import; corrupt, truncated, missing, throwing and NaN-analysis incoming tracks; a throwing recommender; a 40 s slow-opening file; suspended AudioContext; simulated device-list change; Music Mode and search during playback; a 5-minute soak (20 track changes, longest silence 24 ms, no leaked object URLs).
+
+Honest caveats: the last full pass of the failure-injection group had one timing flake in my harness (a seek ignored during an earlier mix); I fixed the harness but did **not** re-run it afterwards. The soak is minutes, not hours. Analysis runs at about 1–3 songs/s while music plays because it deliberately waits around every mix, so a 2,400-song library needs a long background session to finish; playback never waits for it. Choosing a folder through a plain `<input webkitdirectory>` (Firefox/Safari fallback) makes the browser build the whole file list at once, a one-off pause of ~1 s per couple of thousand files that the app cannot avoid.
+
+### Limits (please read)
+- **Folder access after a reload.** Chromium browsers (Chrome, Edge) remember the folder, but ask for permission again after a restart. Your library is still there; press **Reconnect** once. Other browsers cannot keep folder access at all: they use a plain folder chooser, the files exist only for that session, and choosing the folder again reconnects the library without duplicating anything.
+- If you move or rename files outside AFTERBEAT, those songs show an error until you re-import the folder.
+- Real Bluetooth hardware was **not** tested. The device-loss test simulates the browser reporting the device missing; a real headset can still add its own latency or drop audio that no web page can see.
+- Background tabs and sleeping computers are throttled by the browser/OS; very long sessions in a hidden tab are not guaranteed. The 120 s session above is not a multi-hour soak.
+- "Zero interruption" means no gap was observed in these tests; it cannot be promised for every file, disk or device.

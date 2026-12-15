@@ -11,6 +11,8 @@ interface ViewState {
   /** The two-deck console is the default screen; "auto" is the hands-free Auto-DJ player. */
   view: View;
   setView(v: View): void;
+  /** Autopilot: Auto DJ keeps the music going from wherever you are (any screen). */
+  autopilot: boolean;
   decks: DeckState;
   setDecks(d: DeckState): void;
 }
@@ -21,6 +23,7 @@ function initial(): View {
 
 export const useView = create<ViewState>((set) => ({
   view: initial(),
+  autopilot: false,
   setView: (view) => { try { localStorage.setItem(KEY, view); } catch { /* private mode */ } set({ view }); },
   decks: { ready: false, x: 0.5, A: EMPTY, B: EMPTY },
   setDecks: (decks) => set({ decks }),

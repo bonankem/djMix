@@ -835,6 +835,14 @@ async function handleMsg(m){
       (m.cues||[]).slice(0,8).forEach((c,i)=>{d.hot[i]=c.t;d.hotLabels[i]=c.label});if(m.cueT!=null)d.cue=m.cueT;d.refreshButtons()}
     catch(e){toast('Could not read “'+m.name+'”.')}
   }else if(m.type==='afterbeat:automix'){autoMix()}
+  else if(m.type==='afterbeat:pauseAll'){decks.A.pause();decks.B.pause()}
+  else if(m.type==='afterbeat:getPos'){parent.postMessage({type:'deck-pos',req:m.req,A:decks.A.getPos(),B:decks.B.getPos()},location.origin)}
+  else if(m.type==='afterbeat:fadeOut'){
+    // master fader down over `secs`, then pause both decks and put the fader back where the user had it
+    const secs=Math.max(.05,+m.secs||1.5),g=master.gain,v0=g.value,t=ctx.currentTime;
+    g.cancelScheduledValues(t);g.setValueAtTime(v0,t);g.linearRampToValueAtTime(0,t+secs);
+    setTimeout(()=>{decks.A.pause();decks.B.pause();const n=ctx.currentTime;g.cancelScheduledValues(n);g.setValueAtTime(v0,n)},secs*1000+60);
+  }
 }
 addEventListener('message',e=>{if(e.origin!==location.origin||!e.data)return;if(started)handleMsg(e.data);else pending.push(e.data)});
 if(EMBED){

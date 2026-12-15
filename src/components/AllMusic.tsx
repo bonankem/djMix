@@ -29,9 +29,19 @@ type Recent = '' | 'added' | 'played' | 'unanalysed';
 interface Filters { q: string; match: '' | 'good' | 'excellent'; bpmMin: string; bpmMax: string; key: string; energy: '' | 'low' | 'mid' | 'high'; genre: string; recent: Recent }
 const NO_FILTER: Filters = { q: '', match: '', bpmMin: '', bpmMax: '', key: '', energy: '', genre: '', recent: '' };
 
+/**
+ * Search text per track, built once. Store patches replace the track object, so a WeakMap keyed by the object never
+ * serves stale text and frees itself; typing then costs one `includes` per track instead of a rebuild per keystroke.
+ */
+const hayCache = new WeakMap<TrackRecord, string>();
 function haystack(t: TrackRecord): string {
-  const a = t.analysis;
-  return [t.title, t.artist, t.album, genreOf(t), t.collection, t.folder, t.fileName, a?.camelot, a?.keyName, a && a.bpm > 0 ? String(Math.round(a.bpm)) : ''].filter(Boolean).join(' ').toLowerCase();
+  let h = hayCache.get(t);
+  if (h === undefined) {
+    const a = t.analysis;
+    h = [t.title, t.artist, t.album, genreOf(t), t.collection, t.folder, t.fileName, a?.camelot, a?.keyName, a && a.bpm > 0 ? String(Math.round(a.bpm)) : ''].filter(Boolean).join(' ').toLowerCase();
+    hayCache.set(t, h);
+  }
+  return h;
 }
 
 function matchesQuery(t: TrackRecord, q: string): boolean {
@@ -312,7 +322,7 @@ export function AllMusic() {
       </div>
 
       <div ref={box} onScroll={(e) => setScroll(e.currentTarget.scrollTop)} className="min-h-0 flex-1 overflow-y-auto pr-1">
-        {lib && Object.keys(lib.best).length > 0 && !detail && (
+        {lib && Object.keys(lib.best).length > 0 && !detail && !showGroups && browse !== 'folders' && (
           <div className="mb-3 grid grid-cols-2 gap-2">
             {(Object.keys(CATEGORY_LABEL) as Category[]).map((k) => {
               const id = lib.best[k], t = id ? tracks[id] : undefined, c = id ? lib.scores.get(id) : undefined;
@@ -326,7 +336,7 @@ export function AllMusic() {
             })}
           </div>
         )}
-        {detailTrack && detailC && detailC.total !== null && <Breakdown t={detailTrack} c={detailC} best={detailBest} onClose={() => setDetail(null)} />}
+        {!showGroups && detailTrack && detailC && detailC.total !== null && <Breakdown t={detailTrack} c={detailC} best={detailBest} onClose={() => setDetail(null)} />}
         {browse === 'folders' && shownGroups.length > 0 && !showGroups && <GroupList groups={shownGroups} onOpen={openGroup} capped />}
         {showGroups && (shownGroups.length ? <GroupList groups={shownGroups} onOpen={openGroup} /> : <p className="py-10 text-center text-sm text-white/60">{browse === 'playlists' ? 'No playlists yet. Select songs and choose “Add to playlist”.' : 'Nothing here yet.'}</p>)}
         {showGroups ? null : all.length === 0 ? <p className="py-10 text-center text-sm text-white/60">No music yet. Import songs or choose your music folder.</p>

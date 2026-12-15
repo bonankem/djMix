@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { anotherNext, engine, previewTrack, useStore } from '../store/useStore';
+import { anotherNext, engine, hasAnyTrack, previewTrack, useStore } from '../store/useStore';
 import { scoreCompat } from '../audio/compat';
 import { BAND_STYLE } from './AllMusic';
 import { SmartTimeline } from './SmartTimeline';
@@ -250,7 +250,7 @@ function PlayerTimeline() {
 }
 
 function SkipBtn({ dir }: { dir: 'prev' | 'next' }) {
-  const has = useStore((s) => { if (s.queue.length > 0) return true; for (const _ in s.tracks) return true; return false; });
+  const has = useStore(hasAnyTrack);
   return (
     <button
       disabled={!has}

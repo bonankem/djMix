@@ -6,6 +6,7 @@ import { hashString, titleFromFileName } from './format';
 import { classifyPath, kindOf, previewOrg, suggestMode, type ReadMode } from './folderOrg';
 import { probeDuration, readMetadata, resizeArtwork } from './metadata';
 import { readTags } from './metaClient';
+import { nextChunkSize } from './pacing';
 
 /**
  * Folder import. Discovery, indexing, tag reading, analysis and library updates are separate stages that never touch
@@ -299,12 +300,16 @@ export async function confirmImport(mode: ReadMode = lib().job.mode): Promise<vo
     const root = await ensureRoot(sc, mode);
     const failed: Failure[] = [...sc.unreadable];
     const seen = new Set<string>();
-    const CHUNK = 150;
+    // Reading a file's size / modified time can be a blocking disk lookup (files from a plain folder input), so the batch
+    // size follows a time budget: each slice of work stays short and the page, and playback control, stay responsive.
+    let chunk = 40;
     let added = 0, dupes = 0, relinked = 0, indexed = 0;
     const stamp = Date.now();
-    for (let off = 0; off < sc.files.length; off += CHUNK) {
+    for (let off = 0, nextOff = 0; off < sc.files.length; off = nextOff) {
       if (cancelFlag) return;
-      const part = sc.files.slice(off, off + CHUNK);
+      const sliceStart = performance.now();
+      const part = sc.files.slice(off, off + chunk);
+      nextOff = off + part.length;
       const got = await pool(part, 16, async (sf) => {
         try { return { sf, file: sf.file ?? (await sf.handle!.getFile()) }; }
         catch (e) { failed.push({ path: [...sf.dirs, sf.name].join('/'), reason: `could not be opened (${(e as Error).name || 'error'})` }); return null; }
@@ -349,6 +354,7 @@ export async function confirmImport(mode: ReadMode = lib().job.mode): Promise<vo
       for (const r of recs) metaQueue.push(r.id);
       void pumpMeta();
       void runAnalysis();
+      chunk = nextChunkSize(chunk, performance.now() - sliceStart);
       await yieldUi();
     }
     refreshNeeds();
@@ -377,7 +383,8 @@ async function pumpMeta(): Promise<void> {
   pumping = true;
   const buffer: Record<string, Partial<TrackRecord>> = {};
   let flushTimer: number | null = null;
-  const flush = () => { flushTimer = null; const p = { ...buffer }; for (const k of Object.keys(buffer)) delete buffer[k]; useStore.getState().patchTracks(p); };
+  // progress counts a song only once its tags are actually in the library
+  const flush = () => { flushTimer = null; const p = { ...buffer }; const n = Object.keys(p).length; for (const k of Object.keys(buffer)) delete buffer[k]; useStore.getState().patchTracks(p); if (n) bump(n); };
   try {
     const worker = async () => {
       for (;;) {
@@ -385,7 +392,7 @@ async function pumpMeta(): Promise<void> {
         if (!id) return;
         const t = useStore.getState().tracks[id];
         if (!t || !t.needsMeta) { bump(); continue; }
-        while (engine.criticalMoment()) await sleep(600); // playback first
+        while (engine.mixingNow()) await sleep(400); // playback first (tag reading itself runs in a worker)
         try {
           const f = await fileFor(t);
           if (!f) { bump(); continue; } // waits for folder access; resumeMeta() retries
@@ -401,7 +408,6 @@ async function pumpMeta(): Promise<void> {
           if (dur > 0) patch.duration = dur;
           buffer[id] = patch;
         } catch { buffer[id] = { needsMeta: false }; }
-        bump();
         if (!flushTimer) flushTimer = window.setTimeout(flush, 300);
         await sleep(8);
       }
@@ -411,7 +417,7 @@ async function pumpMeta(): Promise<void> {
     flush();
   } finally { pumping = false; if (metaQueue.length) void pumpMeta(); }
 }
-function bump() { setJob({ metaDone: lib().job.metaDone + 1 }); }
+function bump(n = 1) { setJob({ metaDone: lib().job.metaDone + n }); }
 
 /** Re-queue anything that still lacks tags / duration (after a reload or an interrupted import). */
 export async function resumeMeta(): Promise<void> {

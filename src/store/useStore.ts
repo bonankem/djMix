@@ -205,6 +205,7 @@ export const useStore = create<State>((set, get) => ({
     if (playing) {
       let successor: TrackRecord | null = null;
       for (const id of s.queue.slice(s.queue.indexOf(playing) + 1)) { const t = tracks[id]; if (t && t.status !== 'error') { successor = t; break; } }
+      if (!successor) successor = libraryFallback(playing); // removing the playing song from a library-driven set shouldn't end the music
       engine.onRemoved(playing, successor);
     } else for (const id of gone) engine.onRemoved(id, null);
     commitQueue();
@@ -297,6 +298,9 @@ function maybeRollover() {
   const s = useStore.getState();
   if (!s.settings.loop || !s.currentId || s.queue.length < 2) return;
   if (s.queue[s.queue.length - 1] !== s.currentId) return;
+  // a library with songs that haven't been in this set yet: let Auto DJ pull fresh ones instead of repeating the queue
+  const inQ = new Set(s.queue);
+  for (const k in s.tracks) { const t = s.tracks[k]; if (t.rootId && !inQ.has(t.id) && t.status !== 'error' && hasSource(t)) return; }
   const others = s.queue.filter((x) => x !== s.currentId && s.tracks[x]);
   const playable = others.filter((x) => s.tracks[x].status !== 'error');
   if (!playable.length) return;
@@ -343,12 +347,17 @@ function libraryFallback(curId: string): TrackRecord | null {
     const cur = s.tracks[curId];
     const recent = new Set(s.history.slice(-30));
     let pick: TrackRecord | undefined;
-    const top = cur?.analysis ? rankNext(cur, s.tracks, s.history, skippedFor.get(cur.id))[0] : undefined;
-    if (top) pick = s.tracks[top.id];
-    if (!pick) {
+    // a damaged analysis must not take the ranking down with it: fall through to a plain pick
+    try {
+      const top = cur?.analysis ? rankNext(cur, s.tracks, s.history, skippedFor.get(cur.id))[0] : undefined;
+      if (top && s.tracks[top.id]?.status !== 'error') pick = s.tracks[top.id];
+    } catch (e) { console.warn('[afterbeat] ranking failed, using a plain pick', e); }
+    // anything readable beats silence: first avoid recently played songs, then (small library) allow repeats
+    for (const avoidRecent of [true, false]) {
+      if (pick) break;
       for (const k in s.tracks) {
         const t = s.tracks[k];
-        if (t.id === curId || t.status === 'error' || recent.has(t.id) || !hasSource(t)) continue;
+        if (t.id === curId || t.status === 'error' || (avoidRecent && recent.has(t.id)) || !hasSource(t)) continue;
         pick = t; if (t.analysis) break;
       }
     }
@@ -358,7 +367,7 @@ function libraryFallback(curId: string): TrackRecord | null {
   } catch { return null; }
 }
 
-function placeNext(id: string) {
+export function placeNext(id: string) {
   const s = useStore.getState();
   const q = s.queue.filter((x) => x !== id);
   const at = s.currentId ? q.indexOf(s.currentId) : -1;
@@ -437,6 +446,22 @@ function hasSource(t: TrackRecord): boolean {
  * What to analyse next. Tier 1 = what is playing / about to play (queue order). Tier 2 = the rest of the library,
  * only while background analysis isn't paused. Playback never waits for tier 2.
  */
+/**
+ * Background work list. It is built once per pass (oldest import first) and walked with a cursor, instead of scanning the
+ * whole library for every song; with 20,000 songs that scan alone used to cost seconds of main-thread time per pass.
+ */
+let bgList: string[] = [];
+let bgPos = 0;
+function nextBackground(s: State): TrackRecord | null {
+  for (let pass = 0; pass < 2; pass++) {
+    while (bgPos < bgList.length) { const t = s.tracks[bgList[bgPos++]]; if (t && t.status === 'queued' && hasSource(t)) return t; }
+    if (pass === 0) {
+      bgList = Object.values(s.tracks).filter((t) => t.status === 'queued' && hasSource(t)).sort((a, b) => a.addedAt - b.addedAt).map((t) => t.id);
+      bgPos = 0;
+    }
+  }
+  return null;
+}
 function pickForAnalysis(): { id: string; tier: 1 | 2 } | null {
   const s = useStore.getState();
   const ok = (id: string) => { const t = s.tracks[id]; return !!t && t.status === 'queued' && hasSource(t); };
@@ -444,50 +469,63 @@ function pickForAnalysis(): { id: string; tier: 1 | 2 } | null {
   const at = s.currentId ? s.queue.indexOf(s.currentId) : -1;
   for (let i = at + 1; i < s.queue.length; i++) if (ok(s.queue[i])) return { id: s.queue[i], tier: 1 };
   if (useLibrary.getState().bgPaused) return null;
-  let best: TrackRecord | null = null;
-  for (const t of Object.values(s.tracks)) if (t.status === 'queued' && hasSource(t) && (!best || t.addedAt < best.addedAt)) best = t;
-  return best ? { id: best.id, tier: 2 } : null;
+  const t = nextBackground(s);
+  return t ? { id: t.id, tier: 2 } : null;
 }
 
 export async function runAnalysis() {
   if (analysing) return;
   analysing = true;
+  bgList = []; bgPos = 0;
   let sinceRank = 0;
+  // Background results are written in batches: one store update (and one storage transaction) per half second instead of
+  // two per song, so an open library list is not re-filtered and re-scored ten times a second while a folder is analysed.
+  const buffer: Record<string, Partial<TrackRecord>> = {};
+  let lastFlush = 0;
+  const flush = () => {
+    lastFlush = performance.now();
+    const ids = Object.keys(buffer);
+    if (ids.length) { const p = { ...buffer }; for (const k of ids) delete buffer[k]; useStore.getState().patchTracks(p); }
+    const all = Object.values(useStore.getState().tracks);
+    useStore.setState({ analysis: { total: all.filter((t) => t.status === 'queued' || t.status === 'analysing' || t.analysis).length, done: all.filter((t) => t.analysis && t.status !== 'queued').length } });
+  };
   try {
     for (;;) {
-      const s = useStore.getState();
       const pick = pickForAnalysis();
-      const all = Object.values(s.tracks);
-      useStore.setState({ analysis: { total: all.filter((t) => t.status === 'queued' || t.status === 'analysing' || t.analysis).length, done: all.filter((t) => t.analysis && t.status !== 'queued').length } });
+      if (performance.now() - lastFlush > 500 || !pick) flush();
       if (!pick) break;
       const id = pick.id;
-      if (pick.tier === 2) {
+      const bg = pick.tier === 2;
+      if (bg) {
         // background work waits for quiet moments: never while a mix is happening or loading, and breathes between files
         while (engine.criticalMoment()) await sleep(700);
         await sleep(120);
         if (useLibrary.getState().bgPaused) continue;
-      }
-      updateTrack(id, { status: 'analysing', error: undefined });
+      } else { flush(); updateTrack(id, { status: 'analysing', error: undefined }); }
+      const put = (patch: Partial<TrackRecord>) => { if (bg) buffer[id] = patch; else updateTrack(id, patch); };
       try {
         const blob = await getBlob(id);
-        if (!blob) throw new Error(blobResolver?.needsAccess(s.tracks[id]) ? FOLDER_ACCESS : 'File not available');
+        if (!blob) throw new Error(blobResolver?.needsAccess(useStore.getState().tracks[id]) ? FOLDER_ACCESS : 'File not available');
         const { analysis, duration } = await analyseFile(id, blob);
         if (!useStore.getState().tracks[id]) continue;
-        updateTrack(id, { analysis, duration, status: 'ready' });
+        put({ analysis, duration, status: 'ready' });
       } catch (e) {
         const m = (e as Error).message;
         if (!useStore.getState().tracks[id]) continue;
-        if (m === 'TOO_LONG') updateTrack(id, { status: 'ready', error: 'Too long to analyse — plays with simple crossfades' });
-        else updateTrack(id, { status: 'error', error: m });
+        if (m === 'TOO_LONG') put({ status: 'ready', error: 'Too long to analyse — plays with simple crossfades' });
+        else put({ status: 'error', error: m });
       }
       // keep the live plan fresh as results arrive (cheap), without waiting for the whole library
-      if (pick.tier === 1 || ++sinceRank >= 6) { sinceRank = 0; try { arrange(false); smartPick(); } catch { /* recommendations must never break analysis */ } }
+      if (pick.tier === 1 || ++sinceRank >= 6) { if (bg) flush(); sinceRank = 0; try { arrange(false); smartPick(); } catch { /* recommendations must never break analysis */ } }
     }
   } finally {
+    flush();
     analysing = false;
     const s = useStore.getState();
     useStore.setState({ analysis: { total: 0, done: 0 } });
     try { if (Object.values(s.tracks).some((t) => t.analysis)) arrange(false); smartPick(); } catch { /* ignore */ }
+    // songs added at the very end of a pass must not be left waiting for the next import
+    if (pickForAnalysis()) void runAnalysis();
   }
 }
 
@@ -496,7 +534,20 @@ export interface BlobResolver { open(t: TrackRecord): Promise<File | null>; need
 let blobResolver: BlobResolver | null = null;
 export const setBlobResolver = (r: BlobResolver) => { blobResolver = r; };
 /** Marker stored in `TrackRecord.error` while a track only waits for folder permission. */
-export const FOLDER_ACCESS = 'FOLDER_ACCESS';
+/** Shown to the user as-is, and also the marker Reconnect looks for to re-queue affected songs. */
+export const FOLDER_ACCESS = 'Needs folder permission again. Press Reconnect to play it.';
+/**
+ * "Does the library have any songs?" for components that re-run their selector on every store update. A `for…in` over a
+ * 20,000-key object is O(n) every time; remembering one known id makes the common case O(1).
+ */
+let knownTrack: string | null = null;
+export function hasAnyTrack(s: { queue: string[]; tracks: Record<string, unknown> }): boolean {
+  if (s.queue.length > 0) return true;
+  if (knownTrack !== null && s.tracks[knownTrack] !== undefined) return true;
+  for (const k in s.tracks) { knownTrack = k; return true; }
+  knownTrack = null;
+  return false;
+}
 export const bindSessionFile = (id: string, f: File) => { fileMap.set(id, f); };
 export const hasSessionFile = (id: string) => fileMap.has(id);
 
@@ -552,14 +603,14 @@ export async function previewTrack(id: string, startAt?: number): Promise<void> 
 const host: EngineHost = {
   getTrack: (id) => useStore.getState().tracks[id],
   getBlob,
-  peekNext(id) {
+  peekNext(id, quiet) {
     const s = useStore.getState();
     const idx = s.queue.indexOf(id);
     for (let i = idx + 1; i < s.queue.length; i++) {
       const t = s.tracks[s.queue[i]];
       if (t && t.status !== 'error') return t;
     }
-    return libraryFallback(id);
+    return quiet ? null : libraryFallback(id);
   },
   prevOf(id) {
     const s = useStore.getState();
@@ -639,6 +690,7 @@ if (typeof window !== 'undefined') {
     engine: () => getEngine(),
     debug: () => getEngine().debug(),
     state: () => useStore.getState(),
+    setQueue: (queue: string[]) => useStore.setState({ queue }),
     lib: () => useLibrary.getState(),
     setLib: (p: Partial<ReturnType<typeof useLibrary.getState>>) => useLibrary.setState(p),
     importer: () => import('../lib/importer'),

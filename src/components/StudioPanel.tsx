@@ -261,7 +261,7 @@ function PadsTab() {
         <Btn onClick={() => void studio.connectMidi()}>Connect controller</Btn>
         {s.midi && <p className="text-[12px] text-white/55">{s.midi}</p>}
       </Card>
-      <p className="text-[11.5px] leading-relaxed text-white/60">Built-in sounds are synthesised live (the crowd and siren are imitations, not recordings). Load your own samples on any pad (up to 30 s). Keys: 1 2 3 4 / Q W E R / Z X C V.</p>
+      <p className="text-[11.5px] leading-relaxed text-white/60">Built-in sounds are synthesised live (the crowd and siren are imitations, not recordings). Load your own samples on any pad (up to 30 s). Keys: 6 7 8 9 / Q W E R / Z X C V. (1–5 play drums everywhere.)</p>
     </div>
   );
 }

@@ -36,6 +36,23 @@ export async function loadOnDeck(deck: 'A' | 'B', id: string): Promise<void> {
   if (!useView.getState().decks.ready) st.notify(`Queued for Deck ${deck}. Press POWER ON in the deck console to start the audio engine.`);
 }
 
+/** Stop both decks of the console (Autopilot takes over from them). */
+export function pauseDecks() { frame?.contentWindow?.postMessage({ type: 'afterbeat:pauseAll' }, location.origin); }
+/** Fade the console's master out over `secs`, then pause its decks (the fader is restored afterwards). */
+export function fadeOutDecks(secs: number) { frame?.contentWindow?.postMessage({ type: 'afterbeat:fadeOut', secs }, location.origin); }
+/** Exact playback position of both decks right now (the 400 ms status updates are too coarse to line two copies up). */
+export function deckPositions(): Promise<{ A: number; B: number } | null> {
+  return new Promise((resolve) => {
+    if (!frame?.contentWindow) { resolve(null); return; }
+    const req = Math.random();
+    const done = (v: { A: number; B: number } | null) => { window.removeEventListener('message', h); clearTimeout(to); resolve(v); };
+    const h = (e: MessageEvent) => { if (e.origin === location.origin && e.data?.type === 'deck-pos' && e.data.req === req) done({ A: Number(e.data.A) || 0, B: Number(e.data.B) || 0 }); };
+    const to = setTimeout(() => done(null), 400);
+    window.addEventListener('message', h);
+    frame.contentWindow.postMessage({ type: 'afterbeat:getPos', req }, location.origin);
+  });
+}
+
 /** Files dropped/picked inside the console: import into the library, analyse, then load on that deck. */
 async function importAndLoad(files: File[], deck: 'A' | 'B') {
   const st = useStore.getState();

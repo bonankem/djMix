@@ -36,7 +36,8 @@ const DEFAULT_PADS: PadAssign[] = [
   { sound: 'impact' }, { sound: 'riser' }, { sound: 'downlifter' }, { sound: 'fill' },
   {}, {}, {}, {},
 ];
-export const PAD_KEYS = ['1', '2', '3', '4', 'q', 'w', 'e', 'r', 'z', 'x', 'c', 'v'];
+// 1–5 are the drum keys (see DRUM_KEYS); the performance pads use the rest of the keyboard
+export const PAD_KEYS = ['6', '7', '8', '9', 'q', 'w', 'e', 'r', 'z', 'x', 'c', 'v'];
 const DEFAULT_COLLECTION: Collection = { id: 'mine', name: 'My tags' };
 
 function initial(): StudioState {
@@ -197,6 +198,10 @@ class Runtime {
     const buf = sid ? this.samples.get(sid) : undefined;
     if (buf) playBuffer(ctx, this.drumBus, buf, when, gain, 1, 4);
     else playDrum(ctx, this.drumBus, v, when, gain);
+  }
+  /** Finger-drumming: sounds immediately, no beat quantising. */
+  hitNow(v: Voice) {
+    void this.ready().then((ok) => { if (ok) this.hit(v, this.ctx!.currentTime, 1); });
   }
   hitLive(v: Voice) {
     void this.ready().then((ok) => { if (ok) this.hit(v, this.ctx!.currentTime + this.quantDelay(), 1); });

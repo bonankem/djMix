@@ -1,6 +1,28 @@
 import { useEffect } from 'react';
 import { engine, useStore } from './store/useStore';
 import { useView } from './store/useView';
+import { studio } from './audio/studio/studio';
+import type { Voice } from './audio/studio/drumLogic';
+
+/** Number keys play drums, on any screen, instantly. */
+export const DRUM_KEYS: { key: string; voice: Voice; label: string }[] = [
+  { key: '1', voice: 'kick', label: 'Kick' }, { key: '2', voice: 'snare', label: 'Snare' }, { key: '3', voice: 'clap', label: 'Clap' },
+  { key: '4', voice: 'chat', label: 'Hi-hat' }, { key: '5', voice: 'ohat', label: 'Open hat' },
+];
+
+export function useDrumKeys() {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const el = e.target as HTMLElement;
+      if (el.closest('input[type="text"], input[type="search"], input[type="number"], textarea, select, [contenteditable]')) return;
+      const d = DRUM_KEYS.find((k) => k.key === e.key);
+      if (d) { e.preventDefault(); studio.hitNow(d.voice); }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, []);
+}
 
 export function useHotkeys(toggles: { settings: () => void; history: () => void }) {
   useEffect(() => {

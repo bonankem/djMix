@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { engine, useStore } from './store/useStore';
+import { engine, hasAnyTrack, useStore } from './store/useStore';
 import { collectDropped, pickFiles } from './lib/picker';
 import { pickAndScanFolder, scanDropped } from './lib/importer';
+import { Guard } from './components/Guard';
 import { ImportDialog, ReconnectBanner } from './components/ImportDialog';
 import { fmtTime } from './lib/format';
-import { useHotkeys, useMediaSession } from './hooks';
+import { useDrumKeys, useHotkeys, useMediaSession } from './hooks';
+import { AutopilotBar, AutopilotButton, DrumStrip } from './components/Performance';
 import { Drawer } from './components/Drawer';
 import { HistoryPanel } from './components/HistoryPanel';
 import { Hero } from './components/Hero';
@@ -40,7 +42,7 @@ function ViewTabs({ view, onChange }: { view: View; onChange: (v: View) => void 
   return (
     <div role="tablist" aria-label="Screen" className="order-3 flex w-full justify-center rounded-full bg-black/40 p-1 ring-1 ring-white/[0.07] sm:order-none sm:mx-2 sm:w-auto">
       {tab('decks', 'Decks', 'Two-deck console: you mix')}
-      {tab('auto', 'Auto DJ', 'Hands-free: AFTERBEAT mixes for you')}
+      {tab('auto', 'Player', 'Queue and now-playing. Use Autopilot to let Auto DJ fly')}
     </div>
   );
 }
@@ -102,7 +104,7 @@ function MiniBar() {
 
 export default function App() {
   const hydrated = useStore((s) => s.hydrated);
-  const hasTracks = useStore((s) => { if (s.queue.length > 0) return true; for (const _ in s.tracks) return true; return false; });
+  const hasTracks = useStore(hasAnyTrack);
   const importFiles = useStore((s) => s.importFiles);
   const hydrate = useStore((s) => s.hydrate);
   const [panel, setPanel] = useState<null | 'settings' | 'history' | 'fetch' | 'devices' | 'music'>(null);
@@ -122,6 +124,7 @@ export default function App() {
     history: () => setPanel((p) => (p === 'history' ? null : 'history')),
   }), []);
   useHotkeys(toggles);
+  useDrumKeys();
   useMediaSession();
 
   // global drag & drop of files / folders
@@ -156,6 +159,7 @@ export default function App() {
           <ViewTabs view={view} onChange={setView} />
           <div className="flex items-center gap-1 sm:gap-2">
             <SessionTimer />
+            <AutopilotButton />
             {hasTracks && (
               <button onClick={async () => importFiles(await pickFiles())} className="hidden h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 transition hover:brightness-110 active:scale-95 xl:flex">
                 <PlusIcon size={16} /> Import
@@ -180,30 +184,32 @@ export default function App() {
             <button onClick={() => void pickAndScanFolder()} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 active:scale-95"><PlusIcon size={16} /> Folder</button></span>
           </div>
         )}
-        <DeckScreen hidden={view !== 'decks'} />
+        <Guard name="deck view"><DeckScreen hidden={view !== 'decks'} /></Guard>
       </div>
 
       <main className={`mx-auto max-w-[1240px] px-4 pt-6 sm:px-8 sm:pt-10 ${view === 'auto' ? '' : 'hidden'}`}>
         {!hydrated ? null : !hasTracks ? (
-          <Hero />
+          <Guard name="start screen"><Hero /></Guard>
         ) : (
           <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(340px,430px)_minmax(0,1fr)] lg:gap-14">
-            <div className="min-w-0 lg:sticky lg:top-[88px] lg:self-start"><Player /></div>
-            <div className="min-w-0"><Playlist /></div>
+            <div className="min-w-0 lg:sticky lg:top-[88px] lg:self-start"><Guard name="player"><Player /></Guard></div>
+            <div className="min-w-0"><Guard name="playlist"><Playlist /></Guard></div>
           </div>
         )}
       </main>
 
-      {hasTracks && view === 'auto' && <MiniBar />}
+      {hasTracks && view === 'auto' && <Guard name="mini player"><MiniBar /></Guard>}
+      <Guard name="autopilot bar"><AutopilotBar /></Guard>
+      {hasTracks && <Guard name="drums"><DrumStrip /></Guard>}
       <Toast />
 
-      <ImportDialog />
+      <Guard name="import window"><ImportDialog /></Guard>
       <Drawer open={panel === 'settings'} onClose={close} title="Settings"><SettingsPanel /></Drawer>
-      <Drawer open={panel === 'music'} onClose={close} title="All music" wide modeless><AllMusic /></Drawer>
-      <Drawer open={studioOpen} onClose={() => setStudio({ open: false })} title="Studio" wide modeless><StudioPanel /></Drawer>
+      <Drawer open={panel === 'music'} onClose={close} title="All music" wide modeless><Guard name="library"><AllMusic /></Guard></Drawer>
+      <Drawer open={studioOpen} onClose={() => setStudio({ open: false })} title="Studio" wide modeless><Guard name="studio"><StudioPanel /></Guard></Drawer>
       <Drawer open={panel === 'devices'} onClose={close} title="Audio devices"><DevicesPanel /></Drawer>
       <Drawer open={panel === 'fetch'} onClose={close} title="Get music"><FetchPanel /></Drawer>
-      <Drawer open={panel === 'history'} onClose={close} title="Mix history"><HistoryPanel /></Drawer>
+      <Drawer open={panel === 'history'} onClose={close} title="Mix history"><Guard name="history"><HistoryPanel /></Guard></Drawer>
 
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-ink-950/80 backdrop-blur-md">
@@ -217,3 +223,4 @@ export default function App() {
     </div>
   );
 }
+

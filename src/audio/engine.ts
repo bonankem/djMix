@@ -4,6 +4,7 @@ import {
   phaseError, planTransition, type PlanMode, type TransitionPlan,
 } from './transition';
 import { output } from './output';
+import { mediaProblem } from './mediaCheck';
 
 /**
  * AFTERBEAT audio engine.
@@ -28,7 +29,8 @@ export interface EngineHost {
   getTrack(id: string): TrackRecord | undefined;
   getBlob(id: string): Promise<Blob | null>;
   /** Track that should follow `id` (respects locks / auto-DJ order / loop). */
-  peekNext(id: string): TrackRecord | null;
+  /** `quiet`: read-only (used while rendering): never change the queue to find a successor. */
+  peekNext(id: string, quiet?: boolean): TrackRecord | null;
   prevOf(id: string): TrackRecord | null;
   /** Track to start from a stopped state. */
   startTrack(): TrackRecord | null;
@@ -129,6 +131,7 @@ export class AutoDJEngine {
   /** Reliability counters (read by tests and the status panel). */
   readonly health = { faults: 0, lastFault: '', stallsRecovered: 0, ctxResumes: 0, incomingRejected: 0, safeMixes: 0 };
   private watch = { pos: -1, at: 0, tries: 0 };
+  private unpause = { at: 0, tries: 0 };
   private lastCtxCheck = 0;
 
   constructor(host: EngineHost) {
@@ -210,6 +213,8 @@ export class AutoDJEngine {
     if (this.tx) return this.tx.started || this.tx.startCtx - (this.ctx?.currentTime ?? 0) < 8;
     return false;
   }
+  /** Only the moments where the main thread matters most: a track is loading or a mix is audibly running. */
+  mixingNow(): boolean { return this.status === 'loading' || !!this.tx?.started; }
   /** Chosen output keeps working, no matter what the rest of the app does. For tests. */
   isPlayingAudibly(): boolean {
     const A = this.active;
@@ -273,7 +278,7 @@ export class AutoDJEngine {
   /** The track that will follow the current one is loaded and decoded on the idle deck. */
   isNextReady(): boolean {
     if (!this.decks || !this.active?.trackId) return false;
-    const nxt = this.peek(this.active.trackId);
+    const nxt = this.peek(this.active.trackId, true); // called while rendering: must not touch the queue
     const other = this.decks[1 - this.active.idx];
     return !!nxt && other.trackId === nxt.id && other.ready;
   }
@@ -396,6 +401,15 @@ export class AutoDJEngine {
       this.host.onTrackError(track.id, 'Your browser could not play this file.');
       return false;
     }
+    // `canplay` only says the first bytes decode. A file cut short (interrupted copy, drive pulled out) still fires it,
+    // so compare with what analysis measured before this deck is ever allowed to become audible.
+    const bad = mediaProblem(d.el.duration, track.analysis?.duration || track.duration);
+    if (bad) {
+      this.unload(d);
+      this.health.incomingRejected++;
+      this.host.onTrackError(track.id, bad);
+      return false;
+    }
     d.trim.gain.value = track.analysis?.normGain ?? 1;
     this.resetDeckGains(d, 0);
     d.baseRate = 1;
@@ -437,7 +451,7 @@ export class AutoDJEngine {
     else void this.play();
   }
 
-  private async startFresh(track: TrackRecord, startPos: number): Promise<void> {
+  private async startFresh(track: TrackRecord, startPosIn: number | (() => number), hops = 0, fadeIn = 0.12, onAudible?: () => void, startRate = 1): Promise<void> {
     this.init();
     const my = ++this.cmd;
     const decks = this.decks!;
@@ -452,21 +466,25 @@ export class AutoDJEngine {
     if (!ok) {
       this.host.onTrackError(track.id, 'Skipping — this file could not be played.');
       const nxt = this.peek(track.id);
-      if (nxt && nxt.id !== track.id && nxt.status !== 'error') { await this.startFresh(nxt, 0); return; }
+      // a few skips at most: when the whole library is unreadable (folder access lost) don't walk through all of it
+      if (hops < 3 && nxt && nxt.id !== track.id && nxt.status !== 'error') { await this.startFresh(nxt, 0, hops + 1); return; }
       this.active = null;
       this.setStatus('idle');
       return;
     }
     const ctx = this.ctx!;
+    // evaluated only now, after loading, so a handoff can compensate for the time the load took
+    const startPos = typeof startPosIn === 'function' ? startPosIn() : startPosIn;
     const start = startPos > 0 ? startPos : track.analysis?.trimStart ?? 0;
     d.el.currentTime = start;
-    d.baseRate = 1;
-    d.el.playbackRate = 1;
+    d.baseRate = startRate;
+    d.el.playbackRate = startRate;
     this.resetDeckGains(d, 1);
     this.volume.gain.cancelScheduledValues(0);
     this.volume.gain.setValueAtTime(0, ctx.currentTime);
-    this.volume.gain.linearRampToValueAtTime(this.desiredVolume, ctx.currentTime + 0.12);
+    this.volume.gain.linearRampToValueAtTime(this.desiredVolume, ctx.currentTime + fadeIn);
     try {
+      onAudible?.();
       await d.el.play();
     } catch {
       this.setStatus('paused');
@@ -563,6 +581,31 @@ export class AutoDJEngine {
     await this.jumpTo(p.id);
   }
 
+  /** Ease the playing song's speed back to normal after a handoff from a pitched deck (stops if a mix or a change intervenes). */
+  glideRate(to: number, secs: number) {
+    const A = this.active;
+    if (!A) return;
+    const from = A.baseRate, t0 = performance.now(), id = A.trackId;
+    const step = () => {
+      if (this.active !== A || A.trackId !== id || this.tx || this.status !== 'playing') return;
+      const u = Math.min(1, (performance.now() - t0) / (secs * 1000));
+      const r = from + (to - from) * u;
+      A.baseRate = r; A.el.playbackRate = r;
+      if (u < 1) setTimeout(step, 100);
+    };
+    step();
+  }
+
+  /** Start `id` at `pos` seconds (Autopilot taking over from whatever was playing). */
+  async playFrom(id: string, pos: number | (() => number), fadeIn = 0.12, onAudible?: () => void, rate = 1): Promise<void> {
+    const t = this.host.getTrack(id);
+    if (!t) return;
+    this.init();
+    if (this.ctx!.state !== 'running') await this.ctx!.resume().catch(() => undefined);
+    if (this.active) this.pauseHardStop();
+    await this.startFresh(t, pos, 0, fadeIn, onAudible, rate);
+  }
+
   async jumpTo(id: string): Promise<void> {
     const t = this.host.getTrack(id);
     if (!t) return;
@@ -625,8 +668,8 @@ export class AutoDJEngine {
   }
 
   /** Host lookups can throw (recommendation engine, store). That must never take playback down. */
-  private peek(id: string): TrackRecord | null {
-    try { return this.host.peekNext(id); } catch (e) { this.fault('peekNext', e); return null; }
+  private peek(id: string, quiet = false): TrackRecord | null {
+    try { return this.host.peekNext(id, quiet); } catch (e) { this.fault('peekNext', e); return null; }
   }
   private fault(where: string, e: unknown) {
     this.health.faults++;
@@ -642,9 +685,13 @@ export class AutoDJEngine {
   private planFor(a: TrackRecord, b: TrackRecord, mode: PlanMode, fromPos: number, rateA: number): TransitionPlan {
     try {
       const s = this.host.getSettings();
-      return planTransition({
+      const plan = planTransition({
         a, b, fromPos, rateA, mode, personality: s.personality, tempoMatch: s.tempoMatch, eqMix: s.eqMix, keyAware: s.keyAware,
       });
+      // damaged analysis data can produce NaN timings that would arm a mix which never starts: refuse those
+      const ok = [plan.aMixStart, plan.duration, plan.bStart, plan.bRate, plan.octave].every(Number.isFinite) && plan.duration > 0 && plan.aMixStart >= 0 && plan.bStart >= 0 && plan.bRate > 0.4 && plan.bRate < 2.5;
+      if (!ok) throw new Error('planner returned unusable timings');
+      return plan;
     } catch (e) {
       this.fault('planTransition', e);
       return this.safePlan(a, b, mode, fromPos);
@@ -653,10 +700,11 @@ export class AutoDJEngine {
 
   /** The simplest mix there is: a plain equal-power crossfade, no tempo or EQ tricks. Used when planning throws. */
   private safePlan(a: TrackRecord, b: TrackRecord, mode: PlanMode, fromPos: number): TransitionPlan {
-    const dur = a.analysis?.duration || a.duration || 0;
+    const d0 = a.analysis?.duration || a.duration || 0;
+    const dur = Number.isFinite(d0) && d0 > 0 ? d0 : 0;
     const secs = mode === 'auto' ? 6 : 2.5;
     const at = mode === 'auto' ? Math.max(fromPos + 0.5, (dur > 0 ? dur : fromPos + 30) - secs - 3) : fromPos + 0.05;
-    return { kind: 'crossfade', aMixStart: at, duration: secs, bStart: b.analysis?.trimStart ?? 0, bRate: 1, octave: 1, phaseLock: false, eq: false, keyDistance: null, note: 'Safe crossfade (the planner was unavailable)' };
+    return { kind: 'crossfade', aMixStart: at, duration: secs, bStart: Number.isFinite(b.analysis?.trimStart) ? b.analysis!.trimStart : 0, bRate: 1, octave: 1, phaseLock: false, eq: false, keyDistance: null, note: 'Safe crossfade (the planner was unavailable)' };
   }
 
   private planSig(): string {
@@ -875,7 +923,23 @@ export class AutoDJEngine {
       void ctx.resume().then(() => { if (ctx.state === 'running') this.health.ctxResumes++; }).catch(() => undefined);
     }
     const el = A.el;
-    if (!A.ready || el.paused || el.ended || this.tx?.started) { this.watch.pos = -1; return; }
+    if (!A.ready || el.ended || this.tx?.started) { this.watch.pos = -1; return; }
+    if (el.paused) {
+      // The engine says "playing" but the element is paused: the system did it (audio focus taken by a call, a headset
+      // or media key, the browser). Ask it to play again a few times; if it keeps refusing, show the truth.
+      this.watch.pos = -1;
+      if (nowMs - this.unpause.at < 1200) return;
+      this.unpause.at = nowMs;
+      if (++this.unpause.tries <= 4) {
+        void el.play().then(() => { this.health.stallsRecovered++; this.unpause.tries = 0; }).catch(() => undefined);
+      } else {
+        this.unpause.tries = 0;
+        this.fault('external-pause', new Error('the system keeps pausing the audio; showing it as paused'));
+        this.pause();
+      }
+      return;
+    }
+    this.unpause.tries = 0;
     if (this.watch.pos < 0 || Math.abs(el.currentTime - this.watch.pos) > 0.05 * Math.max(0.1, el.playbackRate)) {
       this.watch = { pos: el.currentTime, at: nowMs, tries: 0 };
       return;
@@ -954,6 +1018,17 @@ export class AutoDJEngine {
   }
 
   private tickTx(tx: Tx, now: number) {
+    // safety net: the outgoing track ran out before the mix ever began (bad timings, stalled load…) → don't go silent
+    if (!tx.started) {
+      const A = tx.from, d = isFinite(A.el.duration) ? A.el.duration : Infinity;
+      const scheduledLater = !Number.isFinite(tx.startCtx) || tx.startCtx > now + 0.05; // a mix due right now is about to start: leave it
+      if (scheduledLater && (A.el.ended || (isFinite(d) && A.el.currentTime >= d - 0.04) || !Number.isFinite(tx.startCtx))) {
+        this.fault('stale-tx', new Error('armed transition never started'));
+        this.abortTx(true);
+        this.handleEnded(A, this.peek(A.trackId!));
+        return;
+      }
+    }
     const u = clamp((now - tx.startCtx) / tx.plan.duration, 0, 1);
     if (!tx.bPlaying && now >= tx.bStartCtx - 0.03) this.kickB(tx);
     if (!tx.started && now >= tx.startCtx) { tx.started = true; this.emitSnapshot(); }
@@ -982,7 +1057,12 @@ export class AutoDJEngine {
   }
 
   private handleEnded(A: Deck, nxt: TrackRecord | null) {
-    if (this.tx) return;
+    if (this.tx) {
+      // a mix that is really under way covers the end of A; one that never started would leave silence: drop it
+      if (this.tx.started) return;
+      this.fault('stale-tx', new Error('track ended before its armed transition started'));
+      this.abortTx(true);
+    }
     if (nxt && nxt.status !== 'error') {
       // the plan didn't get the chance to run (e.g. very short track or late load): move on without a gap
       void this.beginTransitionTo(nxt, 'jump');
