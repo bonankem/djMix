@@ -61,7 +61,7 @@ ok(afro[0].id === 'afro' && afro[0].vibeMatch, 'afrobeats vibe prefers the tagge
 ok(/124→100 BPM/.test(afro[0].reason) && /Afrobeats/.test(afro[0].reason), 'reason is built from real data');
 const ex = rankCandidates(lib.cur, lib, { history: [], exclude: new Set(['close']), vibe: vibeOf('balanced'), energy: 0.55 });
 ok(ex.every((x) => x.id !== 'close'), 'excluded (failed / skipped) tracks are never offered');
-ok(VIBES.length === 6, 'six personalities');
+ok(VIBES.length === 10 && !!vibeOf('club') && !!vibeOf('vibes'), 'ten personalities incl. club and vibes');
 
 // flexible song length and entry point
 let seed = 7; const rng = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };

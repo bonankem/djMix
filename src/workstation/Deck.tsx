@@ -15,6 +15,7 @@ function Overview({ unit }: { unit: DeckUnit }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const cache = useRef<{ key: unknown; w: number; h: number; img: HTMLCanvasElement | null }>({ key: null, w: 0, h: 0, img: null });
   const color = DECK_COLOR[unit.id];
+  const lastSig = useRef('');
   useFrame(() => {
     const c = cv.current;
     if (!c) return;
@@ -22,6 +23,10 @@ function Overview({ unit }: { unit: DeckUnit }) {
     if (!W || !H) return;
     const dpr = window.devicePixelRatio || 1;
     const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+    // nothing moved since the last frame (paused, same size, same cues/loop): skip the redraw
+    const sig = `${pw}|${ph}|${unit.loaded}|${unit.wave ? 1 : 0}|${Math.round((unit.getPos() / (unit.dur || 1)) * pw)}|${unit.loop.on}|${unit.loop.s}|${unit.loop.e}|${unit.cue}|${unit.mem.length}|${unit.hot.map((h) => (h ? h.t : '')).join(',')}`;
+    if (sig === lastSig.current) return;
+    lastSig.current = sig;
     if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
     const g = c.getContext('2d');
     if (!g) return;
@@ -70,6 +75,7 @@ function Overview({ unit }: { unit: DeckUnit }) {
 
 export function Deck({ id }: { id: DeckId }) {
   const s = useDJ((x) => x[id]);
+  const easy = useDJ((x) => x.ui.easy);
   const track = useStore((x) => (s.trackId ? x.tracks[s.trackId] : undefined));
   const unit = dj.decks[id];
   const color = DECK_COLOR[id];
@@ -153,12 +159,12 @@ export function Deck({ id }: { id: DeckId }) {
           <span className="text-[12px] text-white/60">bar <span ref={bar} className="text-[15px] text-white/85">–</span></span>
           <span className="text-[12px] text-white/60" title="Pitch change from the file's tempo">{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>
         </div>
-        <div className="flex items-center gap-1" role="group" aria-label="Beat grid fixes">
+        {!easy && <div className="flex items-center gap-1" role="group" aria-label="Beat grid fixes">
           <span className="mr-0.5 hidden text-[10.5px] tracking-wide text-white/50 min-[1450px]:inline">GRID</span>
           <Btn className="!h-8 !min-w-[34px] !px-1.5 !text-[11.5px]" disabled={!grid} onClick={() => unit.gridTool('half')} title="The tempo is detected at double speed: halve it">÷2</Btn>
           <Btn className="!h-8 !min-w-[34px] !px-1.5 !text-[11.5px]" disabled={!grid} onClick={() => unit.gridTool('double')} title="The tempo is detected at half speed: double it">×2</Btn>
           <Btn className="!h-8 !px-2 !text-[11.5px]" disabled={!loaded || !a} onClick={() => unit.gridTool('here')} title="Make the playhead position beat 1 (fixes a shifted beat grid)">BEAT 1 HERE</Btn>
-        </div>
+        </div>}
       </div>
 
       <div className="flex gap-3">
@@ -179,14 +185,14 @@ export function Deck({ id }: { id: DeckId }) {
               : <><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.6v12.8a.8.8 0 0 0 1.2.7l10-6.4a.8.8 0 0 0 0-1.4L4.2.9A.8.8 0 0 0 3 1.6Z" fill="currentColor" /></svg>PLAY</>}
           </button>
           <Btn className="!h-10 !text-[13px]" pressed={s.sync} disabled={!loaded} onClick={() => (s.sync ? unit.disengageSync() : unit.engageSync())} title="Match this deck's tempo and beat to the other deck, and keep following it">SYNC</Btn>
-          <div className="grid grid-cols-2 gap-1.5">
+          {!easy && <div className="grid grid-cols-2 gap-1.5">
             <Btn className="!h-8 !px-0" disabled={!loaded} title="Hold to slow down briefly (nudge)" onPointerDown={() => unit.setBend(-0.06)} onPointerUp={() => unit.setBend(0)} onPointerLeave={() => unit.setBend(0)} onPointerCancel={() => unit.setBend(0)}>◀ BEND</Btn>
             <Btn className="!h-8 !px-0" disabled={!loaded} title="Hold to speed up briefly (nudge)" onPointerDown={() => unit.setBend(0.06)} onPointerUp={() => unit.setBend(0)} onPointerLeave={() => unit.setBend(0)} onPointerCancel={() => unit.setBend(0)}>BEND ▶</Btn>
-          </div>
+          </div>}
         </div>
 
         {/* cues + loops */}
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        {easy ? <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 text-[12.5px] text-white/60"><span><b className="text-white/85">CUE</b> goes back to the start point · <b className="text-white/85">SYNC</b> matches the other deck's beat.</span><span>Click the long wave above to jump to any part of the song.</span></div> : <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="grid grid-cols-4 gap-1.5" role="group" aria-label={`Deck ${id} hot cues`}>{Array.from({ length: 8 }, (_, i) => pad(i))}</div>
           <div className="flex items-center gap-1" role="group" aria-label="Loop">
             <Btn className="!h-9 flex-1 !px-1 !text-[12px]" disabled={!loaded} onClick={() => unit.loopIn()} title="Set loop start at the playhead">IN</Btn>
@@ -209,15 +215,15 @@ export function Deck({ id }: { id: DeckId }) {
               <Btn key={b} className="!h-8 !min-w-[30px] !px-1 !text-[11px]" disabled={!loaded} onClick={() => unit.jump(b)} title={`Jump ${b > 0 ? 'forward' : 'back'} ${Math.abs(b)} beats`}>{b > 0 ? '+' : '−'}{Math.abs(b)}</Btn>
             ))}
           </div>
-        </div>
+        </div>}
 
         {/* pitch */}
-        <div className="flex w-[62px] shrink-0 flex-col items-center gap-1">
+        {!easy && <div className="flex w-[62px] shrink-0 flex-col items-center gap-1">
           <Btn className="!h-7 !w-full !px-0 !text-[11px]" disabled={!loaded} onClick={() => unit.setRange(PITCH_RANGES[(PITCH_RANGES.indexOf(s.range as (typeof PITCH_RANGES)[number]) + 1) % PITCH_RANGES.length])} title="Pitch fader range (click to change)">±{Math.round(s.range * 100)}%</Btn>
           <Slider label={`Deck ${id} pitch`} vertical length={118} value={s.range ? s.pitch / s.range : 0} min={-1} max={1} def={0} centre color={color}
             onChange={(v) => unit.setPitch(v * s.range)} format={() => `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`} />
           <Btn className="!h-7 !w-full !px-0 !text-[11px]" disabled={!loaded} onClick={() => unit.setPitch(0)} title="Back to the file's own tempo">RESET</Btn>
-        </div>
+        </div>}
       </div>
     </section>
   );

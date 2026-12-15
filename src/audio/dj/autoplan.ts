@@ -12,7 +12,7 @@ import { barBeat, beatLen, gridOf, type Grid } from './grid';
  */
 
 // ───────────── personalities ─────────────
-export type VibeId = 'balanced' | 'smooth' | 'party' | 'afrobeats' | 'amapiano' | 'throwback';
+export type VibeId = 'balanced' | 'smooth' | 'party' | 'afrobeats' | 'amapiano' | 'throwback' | 'club' | 'vibes' | 'hiphop' | 'rnb';
 export type StyleId = 'auto' | 'smooth' | 'standard' | 'quick' | 'cut';
 export type ResolvedStyle = Exclude<StyleId, 'auto'>;
 
@@ -40,6 +40,10 @@ export const VIBES: Vibe[] = [
   { id: 'afrobeats', label: 'Afrobeats', blurb: 'Afrobeats, afropop, naija and related tags; mid tempo.', energy: 0.62, keywords: ['afro', 'naija', 'nigeria', 'highlife', 'afrobeat', 'afropop', 'dancehall'], families: ['afrobeats', 'highlife', 'dancehall', 'afrohouse', 'amapiano'], moods: ['party'], bpm: [90, 122], wave: true, style: 'standard' },
   { id: 'amapiano', label: 'Amapiano', blurb: 'Amapiano and piano-house tags; the 108-118 BPM groove.', energy: 0.6, keywords: ['amapiano', 'piano', 'log drum', 'south africa', 'gqom', 'house'], families: ['amapiano', 'afrohouse', 'kwaito', 'gqom', 'house'], moods: ['party', 'chill'], bpm: [106, 120], wave: true, style: 'standard' },
   { id: 'throwback', label: 'Throwback', blurb: 'Older favourites: 80s, 90s, 2000s, classic and retro tags.', energy: 0.6, keywords: ['throwback', 'classic', 'oldschool', 'old school', 'retro', '80s', '90s', '00s', '2000', 'disco', 'funk', 'soul', 'motown'], families: ['disco', 'funk', 'soul', 'rnb', 'pop', 'hiphop'], eras: ['70s', '80s', '90s', '00s'], moods: ['party', 'romantic'], wave: true, style: 'standard' },
+  { id: 'club', label: 'Club vibes', blurb: 'Club floor: house, dance, EDM, pop and trap; 118-132 BPM, high energy, tight mixes.', energy: 0.78, keywords: ['club', 'house', 'edm', 'dance', 'remix', 'electro', 'techno', 'deep house'], families: ['house', 'dance', 'techno', 'afrohouse', 'pop', 'trap', 'reggaeton'], moods: ['party', 'hype'], bpm: [118, 132], wave: true, style: 'quick' },
+  { id: 'vibes', label: 'Vibes (chill)', blurb: 'Laid-back lounge mood: R&B, soul, slow afro and chill tags; low energy, long gentle blends.', energy: 0.32, keywords: ['chill', 'vibes', 'vibe', 'lounge', 'slow', 'smooth', 'mellow', 'acoustic', 'love'], families: ['rnb', 'soul', 'afrobeats', 'jazz', 'reggae'], moods: ['chill', 'romantic'], bpm: [70, 105], wave: false, style: 'smooth' },
+  { id: 'hiphop', label: 'Hip-hop', blurb: 'Hip-hop, rap and trap; mid tempo, punchy transitions.', energy: 0.68, keywords: ['hip hop', 'hip-hop', 'hiphop', 'rap', 'trap', 'drill'], families: ['hiphop', 'trap', 'rnb'], moods: ['party', 'hype'], wave: true, style: 'quick' },
+  { id: 'rnb', label: 'R&B / Soul', blurb: 'R&B and soul slow jams.', energy: 0.42, keywords: ['r&b', 'rnb', 'soul', 'slow jam'], families: ['rnb', 'soul'], moods: ['romantic', 'chill'], wave: false, style: 'smooth' },
 ];
 export const vibeOf = (id: VibeId): Vibe => VIBES.find((v) => v.id === id) ?? VIBES[0];
 
@@ -175,8 +179,8 @@ export interface Plan {
 }
 
 // ───────────── how long a song plays, and where it comes in ─────────────
-export type LengthId = 'auto' | 'short' | 'medium' | 'long' | 'full';
-export const LENGTHS: [LengthId, string][] = [['auto', 'Length: flexible'], ['short', 'Short (~1 min)'], ['medium', 'Medium (~2 min)'], ['long', 'Long (~3 min)'], ['full', 'Full songs']];
+export type LengthId = 'auto' | 'short' | 'medium' | 'long' | 'full' | 'snip';
+export const LENGTHS: [LengthId, string][] = [['auto', 'Length: flexible'], ['short', 'Short (~1 min)'], ['medium', 'Medium (~2 min)'], ['long', 'Long (~3 min)'], ['full', 'Full songs'], ['snip', 'Few seconds (quick hits)']];
 export type EntryKind = 'start' | 'skip-intro' | 'drop' | 'vocal' | 'hot';
 export interface Shape {
   /** where in the incoming song the DJ comes in, file seconds (on a bar line when there is a grid) */
@@ -185,8 +189,8 @@ export interface Shape {
   playLen: number | null;
 }
 
-const BASE_PLAY: Record<VibeId, number> = { balanced: 110, smooth: 150, party: 75, afrobeats: 100, amapiano: 125, throwback: 100 };
-const LEN_SCALE: Record<LengthId, number> = { auto: 1, short: 0.5, medium: 1, long: 1.6, full: 1 };
+const BASE_PLAY: Record<VibeId, number> = { balanced: 110, smooth: 150, party: 75, afrobeats: 100, amapiano: 125, throwback: 100, club: 80, vibes: 150, hiphop: 95, rnb: 140 };
+const LEN_SCALE: Record<LengthId, number> = { auto: 1, short: 0.5, medium: 1, long: 1.6, full: 1, snip: 1 };
 
 const meanEnergy = (a: Analysis, t0: number, t1: number): number => {
   const c = a.energyCurve; if (!c?.length) return a.energy;
@@ -205,6 +209,8 @@ const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).p
 /** How long this song should play before the hand-over, in seconds (null = to the end). Varies by vibe, energy and chance. */
 export function choosePlayLen(vibe: Vibe, energy: number, length: LengthId, rng: () => number, bias = 1): number | null {
   if (length === 'full') return null;
+  // quick hits: a few seconds of a song, then on to the next (always in 'snip'; now and then in the high-energy vibes)
+  if (length === 'snip' || (length === 'auto' && (vibe.id === 'club' || vibe.id === 'party' || vibe.id === 'hiphop') && rng() < 0.15)) return Math.round(14 + rng() * 16);
   const jitter = 0.7 + rng() * 0.6;                              // ±30 %: no two songs get the same slot
   const hot = 1.25 - 0.6 * clamp(energy * 100, 0, 100) / 100;     // busier set = shorter songs
   return Math.round(clamp(BASE_PLAY[vibe.id] * LEN_SCALE[length] * jitter * hot * bias, 35, 300));
@@ -215,11 +221,11 @@ export function choosePlayLen(vibe: Vibe, energy: number, length: LengthId, rng:
  * past the intro, at the drop, at the first vocal or at their most energetic stretch, chosen by the vibe and the energy
  * target (and never the same kind twice in a row). Everything is taken from the analysis; with no analysis the song simply starts.
  */
-export function chooseShape(a: Analysis | undefined, dur: number, vibe: Vibe, energy: number, length: LengthId, lastKind: EntryKind | null, rng: () => number, track?: TrackRecord): Shape {
+export function chooseShape(a: Analysis | undefined, dur: number, vibe: Vibe, energy: number, length: LengthId, lastKind: EntryKind | null, rng: () => number, track?: TrackRecord, calm = false): Shape {
   const prof = track ? profileOf(track) : null;
   const playLen = choosePlayLen(vibe, energy, length, rng, prof ? lengthBias(prof) : 1);
   const natural = (): Shape => ({ entryPos: a ? barSnap(gridOf(a), Math.max(0, a.trimStart)) : 0, entryKind: 'start', entryLabel: 'the start', playLen });
-  if (!a || dur < 90) return natural();
+  if (!a || dur < 90 || calm) return natural();   // calm: a genre switch comes in at the song's own start, the least jarring place
   const g = gridOf(a);
   const room = (t: number) => dur - t >= Math.max(50, (playLen ?? 0) * 0.5);   // enough song left to play
   const opts: { shape: Shape; w: number }[] = [];
@@ -229,7 +235,8 @@ export function chooseShape(a: Analysis | undefined, dur: number, vibe: Vibe, en
     opts.push({ shape: { entryPos: barSnap(g, pos), entryKind: kind, entryLabel: label, playLen }, w: w * (kind === lastKind ? 0.35 : 1) });
   };
   const nat = natural();
-  opts.push({ shape: nat, w: (vibe.id === 'smooth' ? 5 : vibe.id === 'party' ? 1.5 : 3) * (lastKind === 'start' ? 0.35 : 1) * (prof?.flags.intro ? 1.7 : 1) * (prof?.flags.radioEdit ? 0.7 : 1) });
+  const snip = length === 'snip';
+  opts.push({ shape: nat, w: (snip ? 0.5 : 1) * (vibe.id === 'smooth' ? 5 : vibe.id === 'party' ? 1.5 : 3) * (lastKind === 'start' ? 0.35 : 1) * (prof?.flags.intro ? 1.7 : 1) * (prof?.flags.radioEdit ? 0.7 : 1) });
   if (a.introEnd - a.trimStart > 10) addOpt(a.introEnd, 'skip-intro', 'past the intro', (vibe.id === 'smooth' ? 1.5 : 2.5) * (prof?.flags.extended ? 1.5 : 1));
   for (const c of detectCues(a)) {
     if (c.kind === 'drop') addOpt(c.t, 'drop', 'the drop', 1.5 + 4 * Math.max(0, hi + 0.15) + (vibe.id === 'party' ? 1.5 : 0));
@@ -242,6 +249,13 @@ export function chooseShape(a: Analysis | undefined, dur: number, vibe: Vibe, en
     for (let t = lo; t <= hiT; t += 4) { const m = meanEnergy(a, t, t + 24); if (m > best) { best = m; bt = t; } }
     if (best >= 0) addOpt(bt, 'hot', 'its high-energy section', 1.2 + 3 * Math.max(0, hi + 0.2));
   }
+  // a few more random bars from the energetic parts of the song: extra variety, never the same spot twice
+  if (hiT > lo + 10 && a.energyCurve?.length) {
+    const good: number[] = [];
+    for (let t = lo; t <= hiT; t += 8) if (meanEnergy(a, t, t + 16) >= a.energy * 0.95) good.push(t);
+    for (let k = 0; k < 2 && good.length; k++) addOpt(good.splice(Math.floor(rng() * good.length), 1)[0], 'hot', 'an energetic part', 1 + 2 * Math.max(0, hi + 0.2));
+  }
+  if (snip) for (const o of opts) if (o.shape.entryKind !== 'start') o.w *= 2;
   const total = opts.reduce((x, o) => x + o.w, 0);
   let r = rng() * total;
   for (const o of opts) { r -= o.w; if (r <= 0) return o.shape; }

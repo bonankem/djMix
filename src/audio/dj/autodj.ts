@@ -85,6 +85,8 @@ class AutoDJ {
   private prepFor = '';
   private planKey = '';
   private reselectAt = 0;
+  /** a genre/vibe switch is under way: hand over soon, blended smoothly, entering the new song at its start */
+  private switching = false;
   /** where the song on air came in and how long it is meant to play (null = to its end) */
   private onAir: { deck: DeckId; trackId: string | null; entryPos: number; playLen: number | null; kind: EntryKind } | null = null;
   /** the entry / length chosen for the song being prepared */
@@ -127,6 +129,7 @@ class AutoDJ {
 
   /** Stop deciding and hand the decks back. Music keeps playing exactly as it is. */
   stop(): void {
+    this.switching = false;
     if (!st().on) return;
     const wasMixing = !!this.mix;
     this.release();
@@ -166,6 +169,14 @@ class AutoDJ {
     const v = vibeOf(id);
     patch({ vibe: id, energy: v.energy });
     this.savePrefs(); this.note(`Vibe: ${v.label}`);
+    const s = st(), act = s.active ? dj.decks[s.active] : null;
+    if (s.on && !this.mix && act?.playing) {
+      // Find the closest fitting song right away and bring the hand-over forward (next phrase or so), blended smoothly.
+      this.switching = true; this.shape = null; this.planKey = '';
+      const pos = act.getPos();
+      if (this.onAir) this.onAir.playLen = Math.max(0, pos - this.onAir.entryPos) + 20;
+      this.say(`Switching to ${v.label}: finding the closest match…`);
+    }
     this.reselect('vibe changed');
   }
   setEnergy(e: number) { patch({ energy: clamp(e, 0.05, 0.95) }); this.savePrefs(); this.reselectAt = performance.now() + 900; }
@@ -341,13 +352,13 @@ class AutoDJ {
     const key = `${act.trackId}|${inc.trackId}|${s.style}|${s.vibe}|${s.length}|${Math.round(act.rate * 200)}|${inc.analysis ? 1 : 0}|${this.skipReq ? 1 : 0}`;
     if (!this.shape || this.shape.trackId !== inc.trackId || this.shape.withGrid !== !!inc.analysis) {
       const v = vibeOf(s.vibe);
-      this.shape = { trackId: inc.trackId!, withGrid: !!inc.analysis, shape: chooseShape(inc.analysis, inc.dur, v, energyTargetFor(v, s.energy, this.count), s.length, this.lastKind, Math.random, useStore.getState().tracks[inc.trackId!]) };
+      this.shape = { trackId: inc.trackId!, withGrid: !!inc.analysis, shape: chooseShape(inc.analysis, inc.dur, v, energyTargetFor(v, s.energy, this.count), s.length, this.lastKind, Math.random, useStore.getState().tracks[inc.trackId!], this.switching) };
     }
     const pos = act.getPos();
     if (key !== this.planKey || (s.plan && s.plan.startPos < pos + 0.05 * act.rate && s.plan.startPos - pos < -1)) {
       this.planKey = key;
       const sh = this.shape.shape;
-      let plan = planTransition(viewOf(act), viewOf(inc), inc.cue, s.style, vibeOf(s.vibe), pos, { playing: this.onAir ? { entryPos: this.onAir.entryPos, playLen: this.onAir.playLen } : undefined, entry: { entryPos: sh.entryPos, entryLabel: sh.entryLabel } });
+      let plan = planTransition(viewOf(act), viewOf(inc), inc.cue, this.switching && s.style === 'auto' ? 'smooth' : s.style, vibeOf(s.vibe), pos, { playing: this.onAir ? { entryPos: this.onAir.entryPos, playLen: this.onAir.playLen } : undefined, entry: { entryPos: sh.entryPos, entryLabel: sh.entryLabel } });
       if (this.skipReq) plan = this.asap(plan, act);
       patch({ plan });
       this.note(`Plan: ${plan.text}`);
@@ -524,7 +535,7 @@ class AutoDJ {
     this.count++;
     const sh = this.shape && this.shape.trackId === m.inc.trackId ? this.shape.shape : null;
     this.onAir = { deck: m.inc.id, trackId: m.inc.trackId, entryPos: m.plan.inPos, playLen: sh ? sh.playLen : null, kind: sh ? sh.entryKind : 'start' };
-    this.lastKind = this.onAir.kind; this.shape = null;
+    this.lastKind = this.onAir.kind; this.shape = null; this.switching = false;
     this.mix = null; this.planKey = ''; this.claimed = m.inc.id;
     if (Math.abs(m.inc.pitch) > 0.002) this.glide = { deck: m.inc, from: m.inc.pitch, t0: performance.now(), dur: 12000, last: m.inc.pitch };
     patch({ stage: 'complete', action: `Transition complete: Deck ${m.inc.id} is playing ${title(m.inc.trackId)}`, active: m.inc.id, incoming: m.out.id, currentId: m.inc.trackId, nextId: null, nextLocked: false, reason: '', plan: null, candidates: [] });

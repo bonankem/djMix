@@ -34,6 +34,32 @@ function SlotRow({ id, idx, snap }: { id: DeckId; idx: number; snap: FxSlotSnap 
   );
 }
 
+const EASY_FX: [FxType, string, string][] = [['echo', 'ECHO', 'Repeating echo in time with the beat'], ['reverb', 'REVERB', 'Adds space, like a big room'], ['filter', 'FILTER', 'Muffles the sound; great for build-ups'], ['sweep', 'SWEEP', 'A whoosh of noise that builds up'], ['gate', 'CHOP', 'Chops the sound in time with the beat']];
+
+/** Easy mode: five big effect buttons per deck, one tap on, one tap off. */
+function EasyFx({ id }: { id: DeckId }) {
+  const s = useDJ((st) => st[id]);
+  const color = DECK_COLOR[id];
+  const unit = dj.decks[id];
+  const can = s.phase === 'ready' && s.playing && !s.braking;
+  const slot = s.fx[0];
+  return (
+    <section aria-label={`Deck ${id} effects`} className="min-w-0 rounded-lg bg-[#12161b] p-2 outline outline-1 -outline-offset-1 outline-white/[0.07]" style={{ borderTop: `2px solid ${color}` }}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="w-9 text-[12px] font-bold tracking-wider" style={{ color }}>FX {id}</span>
+        {EASY_FX.map(([t, label, hint]) => {
+          const on = slot.on && slot.type === t;
+          return (
+            <Btn key={t} className="!h-10 flex-1 !px-1 !text-[12px]" pressed={on} color={color} title={hint}
+              onClick={() => { const sl = unit.fxs[0]; if (on) { sl.toggle(false); return; } sl.on = false; sl.select(t); sl.toggle(true); }}>{label}</Btn>
+          );
+        })}
+        <Btn className="!h-10 !px-2 !text-[12px]" disabled={!can} onClick={() => unit.brake('brake')} title="The record slows down and stops">BRAKE</Btn>
+      </div>
+    </section>
+  );
+}
+
 function DeckFx({ id }: { id: DeckId }) {
   const s = useDJ((st) => st[id]);
   const color = DECK_COLOR[id];
@@ -70,15 +96,17 @@ function DeckFx({ id }: { id: DeckId }) {
 /** Per-deck effects (each deck has its own chain) plus the emergency ALL DRY control between them. */
 export function FxPanel() {
   const active = useDJ((s) => s.A.fx.some((f) => f.on) || s.B.fx.some((f) => f.on));
+  const easy = useDJ((s) => s.ui.easy);
+  const Row = easy ? EasyFx : DeckFx;
   return (
     <div className="grid gap-2 px-2 pb-2 min-[1240px]:grid-cols-[minmax(0,1fr)_minmax(340px,410px)_minmax(0,1fr)]">
-      <DeckFx id="A" />
+      <Row id="A" />
       <section aria-label="Effects bypass" className="flex flex-col items-center justify-center gap-1.5 rounded-lg bg-[#12161b] p-2 outline outline-1 -outline-offset-1 outline-white/[0.07]">
         <Btn className="!h-12 w-full !text-[14px] !font-extrabold tracking-wider" pressed={false} color="#ef4444" onClick={() => dj.fxDry()} title="Emergency: every effect off on both decks, tails cleared (Esc)">ALL DRY · Esc</Btn>
         <div className="text-center text-[11.5px] text-white/60" role="status">{active ? 'Effects are on. Each deck has its own chain: filter → FX 1 → FX 2 → limiter.' : 'All effects off: both decks play dry.'}</div>
         <div className="text-center text-[10.5px] text-white/45">Keys: <kbd className="rounded border border-white/20 bg-white/10 px-1 font-mono">W</kbd> Deck A FX 1 · <kbd className="rounded border border-white/20 bg-white/10 px-1 font-mono">I</kbd> Deck B FX 1</div>
       </section>
-      <DeckFx id="B" />
+      <Row id="B" />
     </div>
   );
 }

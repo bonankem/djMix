@@ -7,6 +7,7 @@ import { Btn, Knob, mmss, useFrame } from './controls';
 /** One compact row: sampler pads, bottom-panel switch and the mix recorder. (The effects have their own per-deck panel.) */
 export function PerformanceStrip({ onHelp }: { onHelp: () => void }) {
   const rec = useDJ((s) => s.mixer.recording);
+  const easy = useDJ((s) => s.ui.easy);
   const bottom = useDJ((s) => s.ui.bottom), setUi = useDJ((s) => s.setUi);
   const [sv, setSv] = useState(0.7);
   const recT = useRef<HTMLSpanElement>(null);
@@ -41,10 +42,10 @@ export function PerformanceStrip({ onHelp }: { onHelp: () => void }) {
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        <div className="flex" role="group" aria-label="Bottom panel">
+        {!easy && <div className="flex" role="group" aria-label="Bottom panel">
           <Btn className="!h-9 !rounded-r-none !px-3 !text-[12px]" pressed={bottom === 'library'} color="#d9dde3" onClick={() => setUi({ bottom: 'library' })} title="Show the music library">LIBRARY</Btn>
           <Btn className="!h-9 !rounded-l-none !px-3 !text-[12px]" pressed={bottom === 'drums'} color="#ffd84d" onClick={() => setUi({ bottom: 'drums' })} title="Show the playable drum machine: play it with your keyboard or the pads, over either deck">DRUMS</Btn>
-        </div>
+        </div>}
         <Btn className="!h-9 !px-3 !text-[12px]" pressed={rec} color="#ef4444" onClick={() => dj.toggleRecording()} title="Record the main output to a file (saved to your downloads when you stop)">{rec ? '■ STOP' : '● REC'}</Btn>
         <span ref={recT} className="w-10 font-mono text-[12px] text-red-300" />
         <Btn className="!h-9 !px-3 !text-[12px]" onClick={onHelp} title="Keyboard shortcuts">KEYS</Btn>

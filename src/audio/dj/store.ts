@@ -70,10 +70,12 @@ export interface UiPrefs {
   bottom: 'library' | 'drums';
   /** hide jumps while a deck plays: cross-fade, sweep and beat-matched landing */
   skipFx: boolean;
+  /** Easy mode: only the essential controls are shown (everything stays available in Pro) */
+  easy: boolean;
 }
 
 const KEY = 'afterbeat.dj.ui';
-const DEFAULT_UI: UiPrefs = { zoom: 16, quant: true, libHeight: 0, loadTarget: 'auto', libSource: 'all', bottom: 'library', skipFx: true };
+const DEFAULT_UI: UiPrefs = { zoom: 16, quant: true, libHeight: 0, loadTarget: 'auto', libSource: 'all', bottom: 'library', skipFx: true, easy: true };
 function loadUi(): UiPrefs {
   try { return { ...DEFAULT_UI, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return DEFAULT_UI; }
 }

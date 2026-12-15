@@ -115,7 +115,9 @@ export function Workstation() {
   const ready = useDJ((s) => s.ready);
   const audio = useDJ((s) => s.mixer.audio);
   const libHeight = useDJ((s) => s.ui.libHeight);
-  const bottom = useDJ((s) => s.ui.bottom);
+  const bottom = useDJ((s) => s.ui.easy ? 'library' : s.ui.bottom);
+  const easy = useDJ((s) => s.ui.easy);
+  const setUi = useDJ((s) => s.setUi);
   const [help, setHelp] = useState(false);
   const lib = useRef<HTMLDivElement>(null);
   useEffect(() => { dj.ensure(); if (location.hostname === 'localhost') (window as unknown as Record<string, unknown>).__ws = { dj, autodj, drums, store: useStore }; }, []);
@@ -127,6 +129,13 @@ export function Workstation() {
       {audio === 'suspended' && (
         <div role="status" className="bg-amber-400/15 px-3 py-1 text-center text-[12.5px] text-amber-100">The browser is holding the audio until you click or press a key anywhere on this page.</div>
       )}
+      <div className="flex items-center gap-3 border-b border-white/10 bg-[#0d1116] px-3 py-1">
+        <div className="flex" role="group" aria-label="Interface mode">
+          <button type="button" aria-pressed={easy} onClick={() => setUi({ easy: true })} className={`rounded-l-md border px-3 py-1 text-[12px] font-bold ${easy ? 'border-transparent bg-lime text-ink-950' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Simple screen: just play, mix and a few effects">EASY</button>
+          <button type="button" aria-pressed={!easy} onClick={() => setUi({ easy: false })} className={`rounded-r-md border px-3 py-1 text-[12px] font-bold ${!easy ? 'border-transparent bg-white text-black' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Every control: hot cues, loops, EQ, two effects per deck, drum machine">PRO</button>
+        </div>
+        <span className="truncate text-[12px] text-white/55">{easy ? 'Easy mode: load a song on each deck, press PLAY, then slide the crossfader or press AUTO MIX.' : 'Pro mode: all controls shown.'}</span>
+      </div>
       <Guard name="waveforms"><Waveforms /></Guard>
       <Guard name="Auto-DJ"><AutoDjPanel /></Guard>
       <div className="grid gap-2 p-2 min-[1240px]:grid-cols-[minmax(0,1fr)_minmax(340px,410px)_minmax(0,1fr)]">

@@ -3,6 +3,7 @@ import { useStore } from '../store/useStore';
 import { autodj, useAutoDJ, type Stage } from '../audio/dj/autodj';
 import { LENGTHS, VIBES, vibeOf, type LengthId, type StyleId, type VibeId } from '../audio/dj/autoplan';
 import { DECK_COLOR } from '../audio/dj/engine';
+import { useDJ } from '../audio/dj/store';
 import { Btn, mmss, useFrame } from './controls';
 
 const STAGE_LABEL: Record<Stage, string> = {
@@ -61,6 +62,7 @@ function DeckTag({ id }: { id: string | null }) {
 
 export function AutoDjPanel() {
   const s = useAutoDJ();
+  const easy = useDJ((x) => x.ui.easy);
   const [pick, setPick] = useState(false);
   const cur = name(s.currentId), nxt = name(s.nextId);
   const vibe = vibeOf(s.vibe);
@@ -92,17 +94,17 @@ export function AutoDjPanel() {
           className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {VIBES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
         </select>
-        <label className="flex items-center gap-1.5 text-[11.5px] text-white/65" title="How energetic the next songs should be">
+        {!easy && <label className="flex items-center gap-1.5 text-[11.5px] text-white/65" title="How energetic the next songs should be">
           Energy
           <input type="range" min={5} max={95} step={1} value={Math.round(s.energy * 100)} onChange={(e) => autodj.setEnergy(Number(e.target.value) / 100)} className="h-1 w-24 accent-[#b6ff3b]" aria-label="Energy target" />
           <span className="w-8 font-mono tabular-nums text-white/85">{Math.round(s.energy * 100)}%</span>
-        </label>
-        <select aria-label="Song length" value={s.length} onChange={(e) => autodj.setLength(e.target.value as LengthId)} title="How long each song plays before the hand-over. Flexible varies it by vibe and energy; songs also come in at different points, not always the start." className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
+        </label>}
+        {!easy && <select aria-label="Song length" value={s.length} onChange={(e) => autodj.setLength(e.target.value as LengthId)} title="How long each song plays before the hand-over. Flexible varies it by vibe and energy; songs also come in at different points, not always the start." className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {LENGTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <select aria-label="Transition style" value={s.style} onChange={(e) => autodj.setStyle(e.target.value as StyleId)} className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
+        </select>}
+        {!easy && <select aria-label="Transition style" value={s.style} onChange={(e) => autodj.setStyle(e.target.value as StyleId)} className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {STYLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
+        </select>}
       </div>
 
       {s.on && (
@@ -124,11 +126,11 @@ export function AutoDjPanel() {
             <div className="truncate">{s.nextId ? <><DeckTag id={s.incoming} /><b className="font-semibold">{nxt.title}</b> <span className="text-white/55">{nxt.artist}</span></> : <span className="text-white/55">{busy ? 'Selecting…' : 'No track chosen yet'}</span>}</div>
             {pick && <Choose onClose={() => setPick(false)} />}
           </div>
-          <div className="min-w-0 rounded-md bg-white/[0.04] px-2 py-1">
+          {!easy && <div className="min-w-0 rounded-md bg-white/[0.04] px-2 py-1">
             <div className="text-[10.5px] font-bold tracking-wider text-white/50">WHY THIS TRACK · PLAN</div>
             <div className="truncate text-white/85" title={s.reason}>{s.reason || '—'}</div>
             <div className="truncate text-white/60" title={s.plan?.text}>{s.plan ? s.plan.text : 'No plan yet: waiting for the next track to be loaded'}</div>
-          </div>
+          </div>}
         </div>
       )}
       {s.on && s.log.length > 0 && (

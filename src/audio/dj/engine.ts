@@ -9,7 +9,7 @@ import { barBeat, beatLen, beatPos, beatLoop, gridOf, matchRate, phaseDiff, rang
 import { faderCurve, isLive, pickSafeDeck, xfGains, otherDeck, type DeckId, type XfCurve } from './safe';
 import { playSample } from './fx';
 import { FxSlot, type FxHost } from './effects';
-import { emptyDeck, useDJ, type DeckSnap, type HotCue } from './store';
+import { emptyDeck, useDJ, type DeckSnap, type HotCue, type MixerSnap } from './store';
 import { getMem, loadMemory, setMem } from './memory';
 import { startTicker } from './ticker';
 import { whoosh } from '../skipfx';
@@ -789,13 +789,16 @@ export class DJEngine {
   }
   private flush() {
     if (!this.built) return;
-    const d = this.decks;
-    useDJ.setState({
-      A: d.A.snap(this.audible('A')), B: d.B.snap(this.audible('B')),
-      mixer: { x: this.x, curve: this.curve, master: this.masterVol, autoMix: !!this.tr, recording: !!this.recorder, audio: this.ctx.state === 'running' ? 'running' : 'suspended' },
-    });
-    this.publishView();
+    const d = this.decks, cur = useDJ.getState();
+    // Keep the old object when nothing in it changed, so only the panel that really changed re-renders.
+    const A = keep(cur.A, d.A.snap(this.audible('A'))), B = keep(cur.B, d.B.snap(this.audible('B')));
+    const mixer = keep(cur.mixer, { x: this.x, curve: this.curve, master: this.masterVol, autoMix: !!this.tr, recording: !!this.recorder, audio: this.ctx.state === 'running' ? 'running' : 'suspended' } as MixerSnap);
+    if (A !== cur.A || B !== cur.B || mixer !== cur.mixer) useDJ.setState({ A, B, mixer });
+    // The wider app only needs this when a deck starts/stops/loads or the crossfader moves; otherwise the 400 ms tick is enough.
+    const key = `${d.A.trackId}|${d.A.playing}|${d.A.loaded}|${d.B.trackId}|${d.B.playing}|${d.B.loaded}|${this.x}`;
+    if (key !== this.pubKey || performance.now() - this.lastPublish > 400) { this.pubKey = key; this.publishView(); }
   }
+  private pubKey = '';
   /** The rest of AFTERBEAT (recommendations, Autopilot) reads what the decks are doing from the view store. */
   private publishView() {
     this.lastPublish = performance.now();
@@ -822,6 +825,20 @@ export class DJEngine {
     if (this.ctx.state !== 'running' && (A.playing || B.playing) && now - this.lastResume > 1000) { this.lastResume = now; void this.ctx.resume().catch(() => undefined); }
     if (now - this.lastPublish > 400) this.publishView();
   }
+}
+
+/** Deep-compare two plain snapshots; return the previous one when equal so React sees no change. */
+function keep<T>(prev: T, next: T): T {
+  const eq = (a: unknown, b: unknown): boolean => {
+    if (a === b) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (const k of ka) if (!eq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+    return true;
+  };
+  return eq(prev, next) ? prev : next;
 }
 
 export const dj = new DJEngine();
