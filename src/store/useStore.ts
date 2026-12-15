@@ -462,9 +462,19 @@ function nextBackground(s: State): TrackRecord | null {
   }
   return null;
 }
+/** Tracks the user just put on a deck: analysed before everything else so the beat grid shows up quickly. */
+const urgent: string[] = [];
+export function prioritizeAnalysis(id: string): void {
+  const t = useStore.getState().tracks[id];
+  if (!t || t.analysis || t.status === 'error') return;
+  if (!urgent.includes(id)) urgent.unshift(id);
+  void runAnalysis();
+}
+
 function pickForAnalysis(): { id: string; tier: 1 | 2 } | null {
   const s = useStore.getState();
   const ok = (id: string) => { const t = s.tracks[id]; return !!t && t.status === 'queued' && hasSource(t); };
+  while (urgent.length) { if (ok(urgent[0])) return { id: urgent[0], tier: 1 }; urgent.shift(); }
   if (s.currentId && ok(s.currentId)) return { id: s.currentId, tier: 1 };
   const at = s.currentId ? s.queue.indexOf(s.currentId) : -1;
   for (let i = at + 1; i < s.queue.length; i++) if (ok(s.queue[i])) return { id: s.queue[i], tier: 1 };

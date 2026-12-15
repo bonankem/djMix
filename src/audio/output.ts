@@ -4,9 +4,12 @@ import { cleanDevices, isPresent, previewBlockedReason, sameDevice, type OutDevi
 /**
  * Output routing.
  *
- *   master (analyser) ──→ ctx.destination ........................ MAIN output  (AudioContext.setSinkId)
- *        └─ monitor tap ─┐
- *   private preview ─────┴→ cue bus → headphone volume → MediaStreamDestination → <audio>.setSinkId  HEADPHONES
+ *   Auto-DJ master ─┐
+ *   Deck master ────┴→ mainBus ──→ ctx.destination ................ MAIN output  (AudioContext.setSinkId)
+ *                        └─ master tap (cue/master mix) ─┐
+ *   deck PFL (pre-fader listen) → pfl gain ──────────────┤
+ *   private preview ─────────────────────────────────────┴→ cue sum → headphone volume → MediaStreamDestination
+ *                                                                          → <audio>.setSinkId  HEADPHONES
  *
  * One AudioContext drives both outputs, so the two paths share a clock. The headphone path adds the latency of the
  * MediaStream/<audio> hop plus whatever the Bluetooth device adds, so a preview is *not* sample-locked to the main
@@ -33,7 +36,9 @@ export interface OutState {
   hpId: string; // '' = none
   split: boolean;
   hpVolume: number;
-  monitorMain: boolean; // also hear the main mix in the headphones
+  monitorMain: boolean; // true while any of the main mix is audible in the headphones (cueMix > 0)
+  /** Headphone CUE / MASTER blend: 0 = only cued decks and previews, 1 = only the main mix (equal-power in between). */
+  cueMix: number;
   mainState: SinkState;
   hpState: SinkState;
   message: string;
@@ -45,14 +50,14 @@ function loadSaved(): Partial<OutState> {
   try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; }
 }
 function persist(s: OutState) {
-  try { localStorage.setItem(KEY, JSON.stringify({ mainId: s.mainId, hpId: s.hpId, split: s.split, hpVolume: s.hpVolume, monitorMain: s.monitorMain })); } catch { /* private mode */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ mainId: s.mainId, hpId: s.hpId, split: s.split, hpVolume: s.hpVolume, cueMix: s.cueMix })); } catch { /* private mode */ }
 }
 
 const saved = typeof localStorage !== 'undefined' ? loadSaved() : {};
 export const useOutput = create<OutState>(() => ({
   devices: [], labelsHidden: false,
   mainId: saved.mainId ?? 'default', hpId: saved.hpId ?? '', split: saved.split ?? false,
-  hpVolume: saved.hpVolume ?? 0.8, monitorMain: saved.monitorMain ?? false,
+  hpVolume: saved.hpVolume ?? 0.8, monitorMain: (saved.cueMix ?? (saved.monitorMain ? 0.5 : 0)) > 0, cueMix: saved.cueMix ?? (saved.monitorMain ? 0.5 : 0),
   mainState: 'default', hpState: 'none', message: '', previewId: null,
 }));
 const get = useOutput.getState;
@@ -67,8 +72,11 @@ function friendly(e: unknown): string {
 
 class OutputManager {
   private ctx: SinkCtx | null = null;
-  private end: AudioNode | null = null;
+  /** Every engine's master output sums here; this is what reaches the speakers. */
+  private mainBus!: GainNode;
   private masterTap!: GainNode;
+  private pflGain!: GainNode;
+  private pflIn!: GainNode;
   private previewGain!: GainNode;
   private cueSum!: GainNode;
   private hpVol!: GainNode;
@@ -87,15 +95,21 @@ class OutputManager {
 
   state = get;
 
-  attach(ctx: AudioContext, end: AudioNode) {
+  /** Build the shared routing on `ctx` (idempotent). Engines then connect their master to `mainInput`. */
+  init(ctx: AudioContext) {
+    if (this.ctx === ctx && this.mainBus) return;
     this.detach();
     this.ctx = ctx as SinkCtx;
-    this.end = end;
-    this.masterTap = ctx.createGain(); this.masterTap.gain.value = get().monitorMain ? 1 : 0;
+    this.mainBus = ctx.createGain();
+    this.masterTap = ctx.createGain();
+    this.pflIn = ctx.createGain();
+    this.pflGain = ctx.createGain();
     this.previewGain = ctx.createGain();
     this.cueSum = ctx.createGain();
     this.hpVol = ctx.createGain(); this.hpVol.gain.value = get().hpVolume;
-    end.connect(this.masterTap); this.masterTap.connect(this.cueSum);
+    this.applyCueMix(false);
+    this.mainBus.connect(this.masterTap); this.masterTap.connect(this.cueSum);
+    this.pflIn.connect(this.pflGain); this.pflGain.connect(this.cueSum);
     this.previewGain.connect(this.cueSum);
     this.cueSum.connect(this.hpVol);
     this.hpDest = ctx.createMediaStreamDestination();
@@ -109,19 +123,26 @@ class OutputManager {
     void this.refreshDevices().then(() => this.applySinks());
   }
 
+  /** Auto-DJ compatibility: initialise and feed `end` into the main bus. */
+  attach(ctx: AudioContext, end: AudioNode) { this.init(ctx); end.connect(this.mainBus); }
+  /** Stop feeding the main bus from `end` (an engine shutting down). The routing itself stays. */
+  release(end: AudioNode) { try { end.disconnect(this.mainBus); } catch { /* not connected */ } }
+  get mainInput(): GainNode { return this.mainBus; }
+  /** Deck pre-fader-listen sends connect here; they reach the headphones only. */
+  get pflInput(): GainNode { return this.pflIn; }
+
   detach() {
     this.stopPreview();
     const c = this.ctx;
     if (c) { c.removeEventListener('statechange', this.onState); c.removeEventListener('sinkchange' as keyof BaseAudioContextEventMap, this.onSink); }
-    try { this.end?.disconnect(); } catch { /* gone */ }
-    for (const n of [this.masterTap, this.previewGain, this.cueSum, this.hpVol, this.sm, this.sh, this.merger]) { try { n?.disconnect(); } catch { /* gone */ } }
+    for (const n of [this.mainBus, this.masterTap, this.pflIn, this.pflGain, this.previewGain, this.cueSum, this.hpVol, this.sm, this.sh, this.merger]) { try { n?.disconnect(); } catch { /* gone */ } }
     if (this.hpEl) { this.hpEl.pause(); this.hpEl.srcObject = null; }
-    this.hpEl = null; this.sm = this.sh = null; this.merger = null; this.ctx = null; this.end = null;
+    this.hpEl = null; this.sm = this.sh = null; this.merger = null; this.ctx = null;
   }
 
   /** Master → system output, or (split mode) master LEFT / preview RIGHT on one stereo output. */
   private routeMain() {
-    const ctx = this.ctx, end = this.end;
+    const ctx = this.ctx, end = this.mainBus;
     if (!ctx || !end) return;
     try { end.disconnect(ctx.destination); } catch { /* not connected */ }
     if (this.sm) { try { end.disconnect(this.sm); } catch { /* */ } }
@@ -233,10 +254,22 @@ class OutputManager {
     if (this.ctx && this.hpVol) this.hpVol.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
   }
 
-  setMonitorMain(on: boolean) {
-    set({ monitorMain: on });
+  /** Equal-power blend between "cue only" (0) and "main mix only" (1) in the headphones. */
+  setCueMix(v: number) {
+    const m = Math.min(1, Math.max(0, v));
+    set({ cueMix: m, monitorMain: m > 0 });
     persist(get());
-    if (this.ctx && this.masterTap) this.masterTap.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.03);
+    this.applyCueMix(true);
+  }
+
+  setMonitorMain(on: boolean) { this.setCueMix(on ? 0.5 : 0); }
+
+  private applyCueMix(smooth: boolean) {
+    if (!this.ctx || !this.masterTap) return;
+    const m = get().cueMix, t = this.ctx.currentTime;
+    const a = Math.sin((m * Math.PI) / 2), b = Math.cos((m * Math.PI) / 2);
+    if (smooth) { this.masterTap.gain.setTargetAtTime(a, t, 0.02); this.pflGain.gain.setTargetAtTime(b, t, 0.02); }
+    else { this.masterTap.gain.value = a; this.pflGain.gain.value = b; }
   }
 
   blockedReason(): string | null {
@@ -297,14 +330,14 @@ class OutputManager {
   /** Short tone to prove which physical output is which. */
   testTone(target: 'main' | 'hp'): boolean {
     const ctx = this.ctx;
-    if (!ctx || !this.end) return false;
+    if (!ctx || !this.mainBus) return false;
     if (target === 'hp') { const why = this.blockedReason(); if (why) { set({ message: why }); return false; } }
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.frequency.value = target === 'main' ? 440 : 660;
     const t = ctx.currentTime;
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.18, t + 0.03); g.gain.setValueAtTime(0.18, t + 0.45); g.gain.linearRampToValueAtTime(0, t + 0.6);
     o.connect(g);
-    g.connect(target === 'main' ? this.end : this.previewGain);
+    g.connect(target === 'main' ? this.mainBus : this.previewGain);
     o.start(t); o.stop(t + 0.65);
     o.onended = () => { try { o.disconnect(); g.disconnect(); } catch { /* */ } };
     return true;

@@ -5,13 +5,14 @@ import { useView, referenceId } from '../store/useView';
 import { CATEGORY_LABEL, scoreLibrary, type Category, type Compat } from '../audio/compat';
 import { fmtTime } from '../lib/format';
 import { genreOf, type TrackRecord } from '../types';
+import { COLLATE, matchesQuery } from '../lib/trackFilter';
 import { useLibrary } from '../store/useLibrary';
 import { folderLevel, folderParts, groupBy, inScope, renameCollectionPatches, scopeLabel, setGenrePatches, type BrowseKind, type Group, type Scope } from '../lib/library';
 import { addToPlaylist, createPlaylist, deletePlaylist, pruneFromPlaylists, removeFromPlaylist, renamePlaylist } from '../lib/playlists';
 import { pickAndScanFolder } from '../lib/importer';
 import { Artwork } from './Artwork';
 import { HeadphonesIcon } from './Icons';
-import { loadOnDeck } from './DeckView';
+import { loadOnDeck } from '../audio/dj/actions';
 
 export const BAND_STYLE: Record<Compat['band'], { bg: string; label: string }> = {
   excellent: { bg: 'bg-[#22c55e] text-black', label: 'Excellent' },
@@ -21,38 +22,10 @@ export const BAND_STYLE: Record<Compat['band'], { bg: string; label: string }> =
   unknown: { bg: 'bg-white/10 text-white/50', label: 'Not scored' },
 };
 const ROW_H = 64;
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const COLLATE = (a: string, b: string) => collator.compare(a, b);
-
 type Sort = 'compat' | 'bpm' | 'energy' | 'az' | 'added' | 'duration';
 type Recent = '' | 'added' | 'played' | 'unanalysed';
 interface Filters { q: string; match: '' | 'good' | 'excellent'; bpmMin: string; bpmMax: string; key: string; energy: '' | 'low' | 'mid' | 'high'; genre: string; recent: Recent }
 const NO_FILTER: Filters = { q: '', match: '', bpmMin: '', bpmMax: '', key: '', energy: '', genre: '', recent: '' };
-
-/**
- * Search text per track, built once. Store patches replace the track object, so a WeakMap keyed by the object never
- * serves stale text and frees itself; typing then costs one `includes` per track instead of a rebuild per keystroke.
- */
-const hayCache = new WeakMap<TrackRecord, string>();
-function haystack(t: TrackRecord): string {
-  let h = hayCache.get(t);
-  if (h === undefined) {
-    const a = t.analysis;
-    h = [t.title, t.artist, t.album, genreOf(t), t.collection, t.folder, t.fileName, a?.camelot, a?.keyName, a && a.bpm > 0 ? String(Math.round(a.bpm)) : ''].filter(Boolean).join(' ').toLowerCase();
-    hayCache.set(t, h);
-  }
-  return h;
-}
-
-function matchesQuery(t: TrackRecord, q: string): boolean {
-  if (!q.trim()) return true;
-  const h = haystack(t);
-  return q.toLowerCase().split(/\s+/).filter(Boolean).every((tok) => {
-    if (h.includes(tok)) return true;
-    const n = Number(tok);
-    return !Number.isNaN(n) && !!t.analysis && t.analysis.bpm > 0 && Math.abs(t.analysis.bpm - n) <= 0.5;
-  });
-}
 
 function Pill({ c, onClick }: { c: Compat | undefined; onClick: () => void }) {
   const band = c?.band ?? 'unknown';

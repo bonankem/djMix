@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { engine, hasAnyTrack, useStore } from './store/useStore';
 import { collectDropped, pickFiles } from './lib/picker';
-import { pickAndScanFolder, scanDropped } from './lib/importer';
+import { scanDropped } from './lib/importer';
 import { Guard } from './components/Guard';
 import { ImportDialog, ReconnectBanner } from './components/ImportDialog';
 import { fmtTime } from './lib/format';
@@ -21,7 +21,8 @@ import { DevicesPanel } from './components/DevicesPanel';
 import { AllMusic } from './components/AllMusic';
 import { StudioPanel } from './components/StudioPanel';
 import { initStudio, openStudio, setStudio, useStudio } from './audio/studio/studio';
-import { DeckScreen } from './components/DeckView';
+import { Workstation } from './workstation/Workstation';
+import { dj } from './audio/dj/engine';
 import { useView, type View } from './store/useView';
 import { useOutput } from './audio/output';
 
@@ -37,7 +38,7 @@ function Brand() {
 function ViewTabs({ view, onChange }: { view: View; onChange: (v: View) => void }) {
   const tab = (v: View, label: string, title: string) => (
     <button role="tab" aria-selected={view === v} title={title} onClick={() => onChange(v)}
-      className={`h-8 flex-1 whitespace-nowrap rounded-full px-4 text-[13px] font-medium transition sm:flex-none ${view === v ? 'bg-lime text-ink-950' : 'text-white/65 hover:text-white'}`}>{label}</button>
+      className={`h-8 flex-1 whitespace-nowrap rounded-full px-4 text-[13px] font-medium transition sm:flex-none ${view === v ? 'bg-white text-ink-950' : 'text-white/65 hover:text-white'}`}>{label}</button>
   );
   return (
     <div role="tablist" aria-label="Screen" className="order-3 flex w-full justify-center rounded-full bg-black/40 p-1 ring-1 ring-white/[0.07] sm:order-none sm:mx-2 sm:w-auto">
@@ -79,7 +80,7 @@ function Toast() {
   const n = useStore((s) => s.notice);
   if (!n) return null;
   return (
-    <div role="status" className={`ab-rise fixed bottom-24 left-1/2 z-50 max-w-[92vw] -translate-x-1/2 rounded-full px-5 py-3 text-sm shadow-2xl ring-1 backdrop-blur-xl md:bottom-8 ${n.kind === 'error' ? 'bg-red-950/80 text-red-100 ring-red-400/30' : 'bg-ink-800/90 text-white/90 ring-white/10'}`}>
+    <div role="status" className={`ab-rise fixed left-1/2 top-14 z-50 max-w-[92vw] -translate-x-1/2 rounded-full px-5 py-3 text-sm shadow-2xl ring-1 backdrop-blur-xl ${n.kind === 'error' ? 'bg-red-950/80 text-red-100 ring-red-400/30' : 'bg-ink-800/90 text-white/90 ring-white/10'}`}>
       {n.text}
     </div>
   );
@@ -113,7 +114,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => { void hydrate(); }, [hydrate]);
-  useEffect(() => () => engine.dispose(), []);
+  useEffect(() => () => { engine.dispose(); dj.dispose(); }, []);
   useEffect(() => {
     const open = () => setPanel('devices');
     window.addEventListener('afterbeat:open-devices', open);
@@ -124,7 +125,7 @@ export default function App() {
     history: () => setPanel((p) => (p === 'history' ? null : 'history')),
   }), []);
   useHotkeys(toggles);
-  useDrumKeys();
+  useDrumKeys(view === 'auto');
   useMediaSession();
 
   // global drag & drop of files / folders
@@ -151,23 +152,25 @@ export default function App() {
   const studioOpen = useStudio((s) => s.open);
   useEffect(() => { initStudio(); }, []);
 
+  const decks = view === 'decks';
   return (
-    <div className="min-h-full pb-28 lg:pb-12">
-      <header className="sticky top-0 z-20 border-b border-white/[0.05] bg-ink-950/70 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2.5 sm:flex-nowrap sm:px-8 sm:py-3">
+    <div className={decks ? 'ws-app flex min-h-dvh flex-col' : 'min-h-full pb-28 lg:pb-12'}>
+      <header className={`z-20 border-b border-white/[0.07] ${decks ? 'bg-[#0b0e12]' : 'sticky top-0 bg-ink-950/70 backdrop-blur-xl'}`}>
+        <div className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 sm:flex-nowrap ${decks ? '' : 'mx-auto max-w-[1240px] sm:px-8 sm:py-3'}`}>
           <Brand />
           <ViewTabs view={view} onChange={setView} />
           <div className="flex items-center gap-1 sm:gap-2">
-            <SessionTimer />
+            {!decks && <SessionTimer />}
             <AutopilotButton />
-            {hasTracks && (
+            {decks && <Guard name="autopilot status" inline><AutopilotBar /></Guard>}
+            {!decks && hasTracks && (
               <button onClick={async () => importFiles(await pickFiles())} className="hidden h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 transition hover:brightness-110 active:scale-95 xl:flex">
                 <PlusIcon size={16} /> Import
               </button>
             )}
             <button onClick={() => setPanel('fetch')} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/70 ring-1 ring-white/10 transition hover:bg-white/10 hover:text-white" title="Get music from YouTube (extra)"><DownloadIcon size={16} /><span className="hidden xl:inline">Get music</span></button>
-            <button onClick={() => setPanel('music')} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/80 ring-1 ring-white/15 transition hover:bg-white/10 hover:text-white" title="Every song, with how well it mixes with what is playing"><MusicIcon size={16} /><span className="hidden xl:inline">All music</span></button>
-            <button onClick={() => openStudio()} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/80 ring-1 ring-white/15 transition hover:bg-white/10 hover:text-white" title="Effects, drums, pads, DJ tags and mix personalities" id="studio-btn"><SparkIcon size={16} /><span className="hidden xl:inline">Studio</span></button>
+            {!decks && <button onClick={() => setPanel('music')} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/80 ring-1 ring-white/15 transition hover:bg-white/10 hover:text-white" title="Every song, with how well it mixes with what is playing"><MusicIcon size={16} /><span className="hidden xl:inline">All music</span></button>}
+            {!decks && <button onClick={() => openStudio()} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-white/80 ring-1 ring-white/15 transition hover:bg-white/10 hover:text-white" title="Effects, drums, pads, DJ tags and mix personalities (Auto DJ)" id="studio-btn"><SparkIcon size={16} /><span className="hidden xl:inline">Studio</span></button>}
             <DevicesButton onClick={() => setPanel('devices')} />
             <button onClick={() => setPanel('history')} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white" aria-label="Mix history" title="Mix history (H)"><HistoryIcon size={19} /></button>
             <button onClick={() => setPanel('settings')} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white" aria-label="Settings" title="Settings (,)"><GearIcon size={19} /></button>
@@ -176,31 +179,23 @@ export default function App() {
       </header>
 
       <ReconnectBanner />
-      <div className={`mx-auto max-w-[1700px] px-3 pt-3 sm:px-5 ${view === 'decks' ? '' : 'hidden'}`}>
-        {hydrated && !hasTracks && (
-          <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-sm ring-1 ring-white/[0.07]">
-            <span className="text-white/70">Import your music to load it onto the decks, see BPM / key, and get match scores.</span>
-            <span className="flex gap-2"><button onClick={async () => importFiles(await pickFiles())} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-medium ring-1 ring-white/20 active:scale-95"><PlusIcon size={16} /> Songs</button>
-            <button onClick={() => void pickAndScanFolder()} className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-lime px-4 text-[13px] font-semibold text-ink-950 active:scale-95"><PlusIcon size={16} /> Folder</button></span>
-          </div>
-        )}
-        <Guard name="deck view"><DeckScreen hidden={view !== 'decks'} /></Guard>
-      </div>
+      {decks && hydrated && <Guard name="DJ workstation" inline><Workstation /></Guard>}
 
-      <main className={`mx-auto max-w-[1240px] px-4 pt-6 sm:px-8 sm:pt-10 ${view === 'auto' ? '' : 'hidden'}`}>
-        {!hydrated ? null : !hasTracks ? (
-          <Guard name="start screen"><Hero /></Guard>
-        ) : (
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(340px,430px)_minmax(0,1fr)] lg:gap-14">
-            <div className="min-w-0 lg:sticky lg:top-[88px] lg:self-start"><Guard name="player"><Player /></Guard></div>
-            <div className="min-w-0"><Guard name="playlist"><Playlist /></Guard></div>
-          </div>
-        )}
-      </main>
+      {!decks && (
+        <main className="mx-auto w-full max-w-[1240px] px-4 pt-6 sm:px-8 sm:pt-10">
+          {!hydrated ? null : !hasTracks ? (
+            <Guard name="start screen"><Hero /></Guard>
+          ) : (
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(340px,430px)_minmax(0,1fr)] lg:gap-14">
+              <div className="min-w-0 lg:sticky lg:top-[88px] lg:self-start"><Guard name="player"><Player /></Guard></div>
+              <div className="min-w-0"><Guard name="playlist"><Playlist /></Guard></div>
+            </div>
+          )}
+        </main>
+      )}
 
       {hasTracks && view === 'auto' && <Guard name="mini player"><MiniBar /></Guard>}
-      <Guard name="autopilot bar"><AutopilotBar /></Guard>
-      {hasTracks && <Guard name="drums"><DrumStrip /></Guard>}
+      {hasTracks && view === 'auto' && <Guard name="drums"><DrumStrip /></Guard>}
       <Toast />
 
       <Guard name="import window"><ImportDialog /></Guard>
@@ -213,9 +208,9 @@ export default function App() {
 
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-ink-950/80 backdrop-blur-md">
-          <div className="flex flex-col items-center gap-4 rounded-[32px] border-2 border-dashed border-lime/60 px-16 py-14 text-lime">
+          <div className="flex flex-col items-center gap-4 rounded-[32px] border-2 border-dashed border-white/50 px-16 py-14 text-white">
             <UploadIcon size={44} />
-            <div className="font-display text-2xl font-semibold text-white">Drop to import</div>
+            <div className="font-display text-2xl font-semibold">{decks ? 'Drop on a deck to load it, or anywhere to import' : 'Drop to import'}</div>
             <div className="text-sm text-white/50">Songs or whole folders</div>
           </div>
         </div>
@@ -223,4 +218,3 @@ export default function App() {
     </div>
   );
 }
-

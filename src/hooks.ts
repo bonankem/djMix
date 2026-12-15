@@ -10,8 +10,10 @@ export const DRUM_KEYS: { key: string; voice: Voice; label: string }[] = [
   { key: '4', voice: 'chat', label: 'Hi-hat' }, { key: '5', voice: 'ohat', label: 'Open hat' },
 ];
 
-export function useDrumKeys() {
+/** Auto-DJ studio drums (number keys). Off on the Decks screen, where the number keys are hot cues. */
+export function useDrumKeys(enabled = true) {
   useEffect(() => {
+    if (!enabled) return;
     const h = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const el = e.target as HTMLElement;
@@ -21,7 +23,7 @@ export function useDrumKeys() {
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
-  }, []);
+  }, [enabled]);
 }
 
 export function useHotkeys(toggles: { settings: () => void; history: () => void }) {
@@ -35,7 +37,7 @@ export function useHotkeys(toggles: { settings: () => void; history: () => void 
       const onButton = !!el.closest('button, [role="switch"], [role="radio"]');
       const onRange = el.matches('input[type="range"]');
       const st = useStore.getState();
-      // transport keys belong to the Auto-DJ player only; the deck console handles its own keys inside its frame
+      // transport keys belong to the Auto-DJ player only; the Decks screen has its own keys (see Workstation)
       if (useView.getState().view !== 'auto' && ![',', 'h', 'H'].includes(e.key)) return;
       switch (e.key) {
         case ' ':

@@ -64,3 +64,13 @@ input[type='range'].ab-range::-moz-range-thumb { width: 14px; height: 14px; bord
 
 .row-cv { content-visibility: auto; contain-intrinsic-size: 60px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+/* ───────── DJ workstation ───────── */
+@layer components {
+  .ws-btn {
+    @apply inline-flex h-9 min-w-[36px] select-none items-center justify-center rounded-md border border-white/10 bg-[#1a1f26] px-2.5 text-[12.5px] font-semibold tracking-wide text-white/85 transition-colors hover:border-white/30 hover:bg-[#242a33] active:translate-y-px disabled:pointer-events-none disabled:opacity-35;
+  }
+  .ws-btn[aria-pressed='true'] { background: var(--c, #e8ecf1); color: #06080a; border-color: transparent; }
+  .ws-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+  .ws-app { background: #0b0e12; }
+}
