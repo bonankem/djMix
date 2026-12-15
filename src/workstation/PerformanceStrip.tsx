@@ -1,15 +1,11 @@
 import { useRef, useState } from 'react';
-import { dj, DECK_COLOR } from '../audio/dj/engine';
+import { dj } from '../audio/dj/engine';
 import { useDJ } from '../audio/dj/store';
-import { SAMPLE_KEYS, SAMPLE_NAMES, type FxType } from '../audio/dj/fx';
+import { SAMPLE_KEYS, SAMPLE_NAMES } from '../audio/dj/fx';
 import { Btn, Knob, mmss, useFrame } from './controls';
 
-const FX_TYPES: [FxType, string][] = [['echo', 'ECHO'], ['reverb', 'REVERB'], ['flanger', 'FLANGER']];
-const PARAM_LABEL: Record<FxType, string> = { echo: 'TIME', reverb: 'TONE', flanger: 'RATE' };
-
-/** One compact row: effects unit, sampler pads and the mix recorder. Everything here is wired to the audio engine. */
+/** One compact row: sampler pads, bottom-panel switch and the mix recorder. (The effects have their own per-deck panel.) */
 export function PerformanceStrip({ onHelp }: { onHelp: () => void }) {
-  const fx = useDJ((s) => s.fx);
   const rec = useDJ((s) => s.mixer.recording);
   const bottom = useDJ((s) => s.ui.bottom), setUi = useDJ((s) => s.setUi);
   const [sv, setSv] = useState(0.7);
@@ -25,24 +21,7 @@ export function PerformanceStrip({ onHelp }: { onHelp: () => void }) {
   };
 
   return (
-    <section aria-label="Effects, sampler and recorder" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg bg-[#12161b] px-3 py-2 outline outline-1 -outline-offset-1 outline-white/[0.07]">
-      {/* FX */}
-      <div className="flex items-center gap-2" role="group" aria-label="Effects unit">
-        <span className="w-9 text-[11px] font-bold leading-tight tracking-wider text-white/60">FX</span>
-        <div className="flex" role="group" aria-label="Effect type">
-          {FX_TYPES.map(([t, l]) => (
-            <Btn key={t} className="!h-9 !rounded-none !px-2.5 !text-[11px] first:!rounded-l-md last:!rounded-r-md" pressed={fx.type === t} color="#ffa629" onClick={() => dj.setFx({ type: t })}>{l}</Btn>
-          ))}
-        </div>
-        <Btn className="!h-9 !px-3 !text-[12px]" pressed={fx.on} color="#ffa629" onClick={() => dj.setFx({ on: !fx.on })} title="Switch the effect on or off">{fx.on ? 'FX ON' : 'FX OFF'}</Btn>
-        <div className="flex gap-1" role="group" aria-label="Decks sent to the effect">
-          {(['A', 'B'] as const).map((d) => <Btn key={d} className="!h-9 !min-w-[34px] !px-0" pressed={fx.assign[d]} color={DECK_COLOR[d]} onClick={() => dj.setFx({ assign: { [d]: !fx.assign[d] } })} title={`Send Deck ${d} through the effect`}>{d}</Btn>)}
-        </div>
-        <Knob size={38} label={PARAM_LABEL[fx.type]} value={fx.param} min={0} max={1} def={0.5} color="#ffa629" format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => dj.setFx({ param: v })} />
-        <Knob size={38} label="WET" value={fx.wet} min={0} max={1} def={0.5} color="#ffa629" format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => dj.setFx({ wet: v })} />
-        <Knob size={38} label="FDBK" value={fx.feedback} min={0} max={0.9} def={0.5} color="#ffa629" format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => dj.setFx({ feedback: v })} title="Feedback (echo and flanger)" />
-      </div>
-
+    <section aria-label="Sampler and recorder" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg bg-[#12161b] px-3 py-2 outline outline-1 -outline-offset-1 outline-white/[0.07]">
       {/* sampler */}
       <div className="flex items-center gap-2" role="group" aria-label="Sampler pads">
         <span className="w-12 text-[11px] font-bold leading-tight tracking-wider text-white/60">SAMPLER</span>

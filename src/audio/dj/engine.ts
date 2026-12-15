@@ -7,7 +7,8 @@ import type { Analysis } from '../../types';
 import { computeWaveform, type Waveform } from './waveform';
 import { barBeat, beatLen, beatPos, beatLoop, gridOf, matchRate, phaseDiff, rangeFor, snapToBeat, type Grid } from './grid';
 import { faderCurve, isLive, pickSafeDeck, xfGains, otherDeck, type DeckId, type XfCurve } from './safe';
-import { FxUnit, playSample } from './fx';
+import { playSample } from './fx';
+import { FxSlot, type FxHost } from './effects';
 import { emptyDeck, useDJ, type DeckSnap, type HotCue } from './store';
 import { getMem, loadMemory, setMem } from './memory';
 import { startTicker } from './ticker';
@@ -22,12 +23,14 @@ const notify = (text: string, kind: 'info' | 'error' = 'info') => useStore.getSt
 export const DECK_COLOR: Record<DeckId, string> = { A: '#2fb8ff', B: '#ff5fa2' };
 export const HOT_COLORS = ['#ff4d4d', '#ffa629', '#f2e03a', '#3ddc84', '#2fd6ff', '#6c8bff', '#c36bff', '#ff62b4'];
 
-export class DeckUnit {
+export class DeckUnit implements FxHost {
   readonly id: DeckId;
   readonly input: GainNode; readonly trimN: GainNode;
   readonly lo: BiquadFilterNode; readonly mid: BiquadFilterNode; readonly hi: BiquadFilterNode;
   readonly hp: BiquadFilterNode; readonly lp: BiquadFilterNode;
-  readonly pflGain: GainNode; readonly faderN: GainNode; readonly xfN: GainNode; readonly post: GainNode; readonly send: GainNode;
+  readonly pflGain: GainNode; readonly faderN: GainNode; readonly xfN: GainNode; readonly post: GainNode;
+  /** two effect slots inside this deck's own chain, then a transparent limiter so stacked effects cannot clip */
+  readonly fxs: FxSlot[]; readonly safe: DynamicsCompressorNode;
   readonly an: AnalyserNode;
   private anBuf = new Float32Array(1024);
 
@@ -69,6 +72,11 @@ export class DeckUnit {
 
   fader = 1; trimDb = 0; eq = { lo: 0, mid: 0, hi: 0 }; kill = { lo: false, mid: false, hi: false }; filt = 0; pfl = false;
 
+  /** turntable brake / backspin in progress (position is then a closed-form curve, not offset + time × rate) */
+  private bfx: { kind: 'brake' | 'spin'; t: number; T: number; p0: number; r0: number; r1: number; dir: 1 | -1 } | null = null;
+  brakeT = 1.5; spinT = 1; resume = false;
+  private roll: { t0: number; p0: number; r: number; prev: { on: boolean; s: number; e: number } } | null = null;
+
   private scr: { was: boolean; acc: number; v: number; t: number; grain: { src: AudioBufferSourceNode; g: GainNode } | null } | null = null;
 
   constructor(private eng: DJEngine, id: DeckId) {
@@ -79,13 +87,15 @@ export class DeckUnit {
     this.lo = bq('lowshelf', 250); this.mid = bq('peaking', 1000, 0.8); this.hi = bq('highshelf', 3500);
     this.hp = bq('highpass', 20, 0.7); this.lp = bq('lowpass', 20000, 0.7);
     this.pflGain = c.createGain(); this.pflGain.gain.value = 0;
-    this.faderN = c.createGain(); this.xfN = c.createGain(); this.post = c.createGain(); this.send = c.createGain(); this.send.gain.value = 0;
+    this.faderN = c.createGain(); this.xfN = c.createGain(); this.post = c.createGain();
     this.an = c.createAnalyser(); this.an.fftSize = 1024;
     this.input.connect(this.trimN); this.trimN.connect(this.lo); this.lo.connect(this.mid); this.mid.connect(this.hi); this.hi.connect(this.hp); this.hp.connect(this.lp);
-    this.lp.connect(this.an); this.lp.connect(this.pflGain); this.pflGain.connect(output.pflInput);
-    this.lp.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.post); this.post.connect(eng.master);
-    this.post.connect(this.send); this.send.connect(eng.fx.input);
-    eng.fx.sends[id] = this.send;
+    this.fxs = [new FxSlot(c, this, 0), new FxSlot(c, this, 1)];
+    this.lp.connect(this.fxs[0].in); this.fxs[0].out.connect(this.fxs[1].in);
+    this.safe = c.createDynamicsCompressor(); this.safe.threshold.value = -3; this.safe.knee.value = 0; this.safe.ratio.value = 20; this.safe.attack.value = 0.003; this.safe.release.value = 0.1;
+    this.fxs[1].out.connect(this.safe);
+    this.safe.connect(this.an); this.safe.connect(this.pflGain); this.pflGain.connect(output.pflInput); // meter and headphone cue hear the effects too
+    this.safe.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.post); this.post.connect(eng.master);
   }
 
   // ───────────── derived ─────────────
@@ -100,12 +110,16 @@ export class DeckUnit {
   get bpm(): number { const g = this.grid; return g ? g.bpm * this.rate : 0; }
 
   getPos(): number {
+    if (this.bfx) { const f = this.bfx, tau = clamp(this.ctx.currentTime - f.t, 0, f.T); return clamp(f.p0 + f.dir * (f.r0 * tau + ((f.r1 - f.r0) * tau * tau) / (2 * f.T)), 0, this.dur); }
     if (!this.playing) return this.offset;
     let p = this.offset + (this.ctx.currentTime - this.t0) * this.eff;
     if (this.loop.on && p >= this.loop.e) { const { s, e } = this.loop; p = s + ((p - s) % (e - s)); }
     return Math.min(p, this.dur);
   }
   private rebase() { if (this.playing) { this.offset = this.getPos(); this.t0 = this.ctx.currentTime; } }
+  // FxHost: what the effects need to know about this deck
+  fxChanged() { this.eng.emit(); }
+  fxMessage(text: string) { notify(text); }
 
   /** Peak level of the channel (pre-fader), linear 0..1. */
   level(): number {
@@ -121,12 +135,14 @@ export class DeckUnit {
       playing: this.playing, pitch: this.pitch, range: this.range, rate: this.rate, sync: this.sync, loop: { ...this.loop }, cue: this.cue,
       hot: this.hot.slice(), mem: this.mem.slice(), fader: this.fader, trimDb: this.trimDb, eq: { ...this.eq }, kill: { ...this.kill }, filt: this.filt,
       pfl: this.pfl, audible, live: isLive({ loaded: this.loaded, playing: this.playing, audible }),
+      fx: this.fxs.map((x) => x.snap()), brakeT: this.brakeT, spinT: this.spinT, resume: this.resume, braking: !!this.bfx, rolling: !!this.roll,
     };
   }
 
   // ───────────── loading ─────────────
   clear() {
     this.token++;
+    this.roll = null; this.bfx = null; this.fxs.forEach((f) => { if (f.on) f.toggle(false); });
     this.pause(); this.killSrc(); this.scr = null;
     this.buf = null; this.rev = null; this.wave = null; this.trackId = null; this.name = ''; this.phase = 'empty'; this.note = ''; this.error = '';
     this.offset = 0; this.cue = 0; this.hot = Array(8).fill(null); this.mem = []; this.loop = { on: false, s: 0, e: 0 }; this.sync = false;
@@ -215,7 +231,7 @@ export class DeckUnit {
   }
   pause() {
     if (!this.playing) return;
-    this.offset = this.getPos(); this.playing = false; this.killSrc(); this.eng.emit();
+    this.offset = this.getPos(); this.bfx = null; this.playing = false; this.killSrc(); this.eng.emit();
   }
   toggle() { if (this.playing) this.pause(); else this.play(); }
   /**
@@ -225,6 +241,7 @@ export class DeckUnit {
    */
   seek(t: number, o: { fx?: boolean; exact?: boolean } = {}) {
     if (!this.buf) return;
+    if (this.bfx) { this.offset = this.getPos(); this.t0 = this.ctx.currentTime; this.bfx = null; this.killSrc(); } // a seek ends a brake and the deck carries on from there
     let target = clamp(t, 0, Math.max(0, this.dur - 0.01));
     const cur = this.getPos();
     if (this.playing && o.fx !== false && !this.loop.on && Math.abs(target - cur) > 0.3 && useDJ.getState().ui.skipFx !== false) {
@@ -347,7 +364,7 @@ export class DeckUnit {
    * while SYNC follows the other deck) and feeds in the phase slide, so neither a tempo change nor a beat alignment is ever a jump.
    */
   ease(dt: number) {
-    if (!this.playing || !this.src) return;
+    if (!this.playing || !this.src || this.bfx) return;
     if (this.sync) { // while SYNC is on the beats are held together continuously: a gentle correction of the speed, never a jump
       const g = this.grid, o = this.other, og = o.grid;
       if (g && og && o.playing) { const d = phaseDiff(g, this.getPos(), og, o.getPos()); this.slide = Math.abs(d) < 0.004 ? 0 : -d * beatLen(g); }
@@ -445,6 +462,81 @@ export class DeckUnit {
   }
   setPfl(on: boolean) { this.pfl = on; this.pflGain.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01); this.eng.emit(); }
 
+  // ───────────── brake / backspin (the song itself winds down or spins back: never a mute) ─────────────
+  brake(kind: 'brake' | 'spin') {
+    if (!this.buf || !this.playing || this.bfx || this.scr) return;
+    if (this.roll) this.fxs.forEach((f) => { if (f.type === 'roll' && f.on) f.toggle(false); });
+    if (this.loop.on) this.exitLoop();
+    const c = this.ctx, t = c.currentTime, p0 = this.getPos(), spin = kind === 'spin', T = spin ? this.spinT : this.brakeT;
+    if (spin && p0 >= this.dur - 0.02) { this.pause(); return; }
+    const r0 = this.eff;
+    let src: AudioBufferSourceNode, g: GainNode;
+    if (spin) {
+      if (!this.rev) this.makeRev();
+      this.killSrc();
+      src = c.createBufferSource(); g = c.createGain(); src.buffer = this.rev;
+      src.playbackRate.setValueAtTime(2.6, t); src.playbackRate.linearRampToValueAtTime(0.04, t + T);
+      src.connect(g); g.connect(this.input); src.start(0, clamp(this.dur - p0, 0, Math.max(0, this.dur - 0.01)));
+    } else {
+      if (!this.src || !this.srcGain) return;
+      src = this.src; g = this.srcGain;
+      src.playbackRate.cancelScheduledValues(t); src.playbackRate.setValueAtTime(r0, t); src.playbackRate.linearRampToValueAtTime(0.03, t + T);
+    }
+    g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(1, Math.max(t, t + T - 0.12)); g.gain.linearRampToValueAtTime(0, t + T);
+    src.onended = null; this.src = src; this.srcGain = g;
+    this.bfx = { kind, t, T, p0, r0: spin ? 2.6 : r0, r1: spin ? 0.04 : 0.03, dir: spin ? -1 : 1 };
+    this.eng.emit();
+  }
+  /** Engine tick: finish a brake / backspin; with RESUME on, the deck winds back up to speed from where it stopped. */
+  brakeTick() {
+    const f = this.bfx;
+    if (!f || this.ctx.currentTime < f.t + f.T) return;
+    const pos = this.getPos();
+    this.bfx = null; this.offset = pos; this.playing = false; this.killSrc();
+    if (this.resume && pos < this.dur - 0.3) {
+      this.play();
+      if (this.src) { const t = this.ctx.currentTime, r = this.eff, R = 0.3, dist = ((r + 0.05) / 2) * R; this.src.playbackRate.setValueAtTime(0.05, t); this.src.playbackRate.linearRampToValueAtTime(r, t + R); this.t0 = t + R - dist / r; }
+    }
+    this.eng.emit();
+  }
+  setBrake(p: { brakeT?: number; spinT?: number; resume?: boolean }) {
+    if (p.brakeT !== undefined) this.brakeT = clamp(p.brakeT, 0.2, 6);
+    if (p.spinT !== undefined) this.spinT = clamp(p.spinT, 0.2, 4);
+    if (p.resume !== undefined) this.resume = p.resume;
+    this.eng.emit();
+  }
+
+  // ───────────── beat roll: loop a quantised slice, then rejoin the track where it would have been ─────────────
+  /** A 4 ms dip around a jump so the cut cannot click. */
+  private duck(fn: () => void) {
+    const g = this.input.gain, c = this.ctx, t = c.currentTime;
+    g.cancelScheduledValues(t); g.setValueAtTime(1, t); g.linearRampToValueAtTime(0, t + 0.004);
+    setTimeout(() => { try { fn(); } catch (e) { console.error(e); } const n = c.currentTime; g.cancelScheduledValues(n); g.setValueAtTime(0, n); g.linearRampToValueAtTime(1, n + 0.006); }, 6);
+  }
+  rollStart(div: number): boolean {
+    if (!this.buf || !this.playing || this.bfx || this.scr || this.roll) return false;
+    const g = this.grid, len = (g ? beatLen(g) : 0.5) * div, pos = this.getPos();
+    if (this.dur < len + 0.05) return false;
+    let st = pos;
+    if (g) st = g.downbeat + Math.round((pos - g.downbeat) / len) * len; // nearest 1/div-beat boundary: quantised
+    st = clamp(st, 0, this.dur - len - 0.01);
+    this.roll = { t0: this.ctx.currentTime, p0: pos, r: this.eff, prev: { ...this.loop } };
+    this.duck(() => { this.setLoop(st, st + len); this.seek(st, { fx: false }); });
+    this.eng.emit();
+    return true;
+  }
+  rollEnd() {
+    const r = this.roll;
+    if (!r) return;
+    this.roll = null;
+    const target = r.p0 + (this.ctx.currentTime - r.t0) * r.r;
+    this.duck(() => {
+      if (r.prev.on) this.setLoop(r.prev.s, r.prev.e); else this.exitLoop();
+      this.seek(clamp(target, 0, Math.max(0, this.dur - 0.05)), { fx: false });
+    });
+    this.eng.emit();
+  }
+
   // ───────────── scratch (drag on the waveform) ─────────────
   scratchStart() {
     if (!this.buf) return;
@@ -495,7 +587,8 @@ export class DJEngine {
   ctx!: AudioContext;
   master!: GainNode;
   limiter!: DynamicsCompressorNode;
-  fx!: FxUnit;
+  /** last stage: a soft clipper that keeps the main output under full scale even when a limiter overshoots */
+  clip!: WaveShaperNode;
   decks = {} as Record<DeckId, DeckUnit>;
   private anL!: AnalyserNode; private anR!: AnalyserNode;
   private bufL = new Float32Array(1024); private bufR = new Float32Array(1024);
@@ -525,12 +618,13 @@ export class DJEngine {
     this.master = ctx.createGain(); this.master.gain.value = this.masterVol;
     this.limiter = ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -3; this.limiter.knee.value = 0; this.limiter.ratio.value = 20; this.limiter.attack.value = 0.003; this.limiter.release.value = 0.12;
-    this.master.connect(this.limiter);
-    this.limiter.connect(output.mainInput);
-    this.recDest = ctx.createMediaStreamDestination(); this.limiter.connect(this.recDest);
+    this.clip = ctx.createWaveShaper(); this.clip.oversample = '2x';
+    { const n = 2048, c = new Float32Array(n); for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1, a = Math.abs(x); c[i] = Math.sign(x) * (a <= 0.85 ? a : 0.85 + 0.15 * Math.tanh((a - 0.85) / 0.15)); } this.clip.curve = c; } // transparent below 0.85, rounds peaks up to 1.0
+    this.master.connect(this.limiter); this.limiter.connect(this.clip);
+    this.clip.connect(output.mainInput);
+    this.recDest = ctx.createMediaStreamDestination(); this.clip.connect(this.recDest);
     const sp = ctx.createChannelSplitter(2); this.anL = ctx.createAnalyser(); this.anR = ctx.createAnalyser(); this.anL.fftSize = this.anR.fftSize = 1024;
-    this.limiter.connect(sp); sp.connect(this.anL, 0); sp.connect(this.anR, 1);
-    this.fx = new FxUnit(ctx, this.master);
+    this.clip.connect(sp); sp.connect(this.anL, 0); sp.connect(this.anR, 1);
     this.sampOut = ctx.createGain(); this.sampOut.gain.value = 0.7; this.sampOut.connect(this.master);
     this.decks = { A: new DeckUnit(this, 'A'), B: new DeckUnit(this, 'B') };
     this.built = true;
@@ -553,9 +647,9 @@ export class DJEngine {
     this.recorder?.stop();
     for (const d of Object.values(this.decks)) {
       d.clear();
-      for (const n of [d.input, d.trimN, d.lo, d.mid, d.hi, d.hp, d.lp, d.pflGain, d.faderN, d.xfN, d.post, d.send, d.an]) { try { n.disconnect(); } catch { /* gone */ } }
+      for (const n of [d.input, d.trimN, d.lo, d.mid, d.hi, d.hp, d.lp, d.pflGain, d.faderN, d.xfN, d.post, d.an, d.safe, ...d.fxs.flatMap((f) => [f.in, f.out])]) { try { n.disconnect(); } catch { /* gone */ } }
     }
-    try { output.release(this.limiter); this.master.disconnect(); this.limiter.disconnect(); this.sampOut.disconnect(); } catch { /* gone */ }
+    try { output.release(this.clip); this.master.disconnect(); this.limiter.disconnect(); this.clip.disconnect(); this.sampOut.disconnect(); } catch { /* gone */ }
     this.built = false;
     useDJ.setState({ ready: false, A: emptyDeck('A'), B: emptyDeck('B') });
   }
@@ -640,7 +734,15 @@ export class DJEngine {
   }
 
   // ───────────── effects / sampler / recording ─────────────
-  setFx(p: Parameters<FxUnit['set']>[0]) { this.ensure(); this.fx.set(p); useDJ.setState({ fx: { ...this.fx.state, assign: { ...this.fx.state.assign } } }); }
+  /** Emergency dry: every effect off on both decks and its tail cleared. A brake or backspin in progress is left alone. */
+  fxDry() {
+    this.ensure();
+    for (const d of Object.values(this.decks)) { for (const f of d.fxs) { try { f.hardDry(); } catch (e) { console.error(e); } } }
+    notify('All effects bypassed: both decks dry.');
+    this.emit();
+  }
+  /** Is any effect switched on (for the ALL DRY indicator)? */
+  fxActive(): boolean { return this.built && Object.values(this.decks).some((d) => d.fxs.some((f) => f.on)); }
   triggerSample(i: number) { this.ensure(); void this.resume(); playSample(this.ctx, this.sampOut, i); }
   setSampleVol(v: number) { this.ensure(); this.sampOut.gain.value = clamp(v, 0, 1.5); }
   recordingSeconds(): number { return this.recorder ? (performance.now() - this.recStart) / 1000 : 0; }
@@ -691,7 +793,6 @@ export class DJEngine {
     useDJ.setState({
       A: d.A.snap(this.audible('A')), B: d.B.snap(this.audible('B')),
       mixer: { x: this.x, curve: this.curve, master: this.masterVol, autoMix: !!this.tr, recording: !!this.recorder, audio: this.ctx.state === 'running' ? 'running' : 'suspended' },
-      fx: { ...this.fx.state, assign: { ...this.fx.state.assign } },
     });
     this.publishView();
   }
@@ -708,6 +809,7 @@ export class DJEngine {
     const dt = Math.min(0.25, Math.max(0.001, (now - this.lastTick) / 1000)); this.lastTick = now;
     A.scratchTick(now); B.scratchTick(now);
     A.ease(dt); B.ease(dt);
+    for (const d of [A, B]) { d.brakeTick(); for (const f of d.fxs) f.update(); }
     if (A.sync) A.followTempo();
     if (B.sync) B.followTempo();
     if (this.tr) {

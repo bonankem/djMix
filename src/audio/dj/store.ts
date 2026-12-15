@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { DEFAULT_FX, type FxState } from './fx';
+import type { FxSlotSnap } from './effects';
 import type { DeckId, XfCurve } from './safe';
 import type { CueKind } from '../cues';
 
@@ -41,12 +41,17 @@ export interface DeckSnap {
   audible: number;
   /** playing and audible: loading into it would interrupt the music */
   live: boolean;
+  /** the two effect slots in this deck's own signal chain */
+  fx: FxSlotSnap[];
+  /** brake / backspin duration in seconds, restart-after, and whether one is running now */
+  brakeT: number; spinT: number; resume: boolean; braking: boolean; rolling: boolean;
 }
 
 export const emptyDeck = (id: DeckId): DeckSnap => ({
   id, phase: 'empty', note: '', error: '', trackId: null, name: '', duration: 0, playing: false, pitch: 0, range: 0.08, rate: 1, sync: false,
   loop: { on: false, s: 0, e: 0 }, cue: 0, hot: Array(8).fill(null), mem: [], fader: 1, trimDb: 0, eq: { lo: 0, mid: 0, hi: 0 },
   kill: { lo: false, mid: false, hi: false }, filt: 0, pfl: false, audible: 0, live: false,
+  fx: [], brakeT: 1.5, spinT: 1, resume: false, braking: false, rolling: false,
 });
 
 export interface MixerSnap { x: number; curve: XfCurve; master: number; autoMix: boolean; recording: boolean; audio: 'off' | 'running' | 'suspended' }
@@ -78,7 +83,6 @@ interface DJState {
   A: DeckSnap;
   B: DeckSnap;
   mixer: MixerSnap;
-  fx: FxState;
   ui: UiPrefs;
   lastLoaded: DeckId | null;
   setUi(p: Partial<UiPrefs>): void;
@@ -89,7 +93,6 @@ export const useDJ = create<DJState>((set, get) => ({
   A: emptyDeck('A'),
   B: emptyDeck('B'),
   mixer: { x: 0.5, curve: 'smooth', master: 0.8, autoMix: false, recording: false, audio: 'off' },
-  fx: DEFAULT_FX,
   ui: loadUi(),
   lastLoaded: null,
   setUi: (p) => {

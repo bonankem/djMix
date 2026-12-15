@@ -11,6 +11,7 @@ import { DrumMachine } from './DrumMachine';
 import { drums } from '../audio/dj/drums';
 import { Library } from './Library';
 import { Mixer } from './Mixer';
+import { FxPanel } from './FxPanel';
 import { PerformanceStrip } from './PerformanceStrip';
 import { Waveforms } from './Waveforms';
 
@@ -36,6 +37,9 @@ function useDeckKeys() {
         case 'k': sync(B); return;
         case 'e': A.autoLoop(4); return;
         case 'o': B.autoLoop(4); return;
+        case 'w': e.preventDefault(); A.fxs[0].toggle(); return;
+        case 'i': e.preventDefault(); B.fxs[0].toggle(); return;
+        case 'escape': dj.fxDry(); return;
         case '1': case '2': case '3': case '4': hot(A, Number(k) - 1); return;
         case '7': case '8': case '9': hot(B, Number(k) - 7); return;
         case '0': hot(B, 3); return;
@@ -69,6 +73,7 @@ function KeysHelp({ onClose }: { onClose: () => void }) {
           <tr><td>Deck B</td><td><K>P</K> play · <K>L</K> cue · <K>K</K> sync · <K>7</K> <K>8</K> <K>9</K> <K>0</K> hot cues · <K>O</K> 4-beat loop</td></tr>
           <tr><td>Delete a hot cue</td><td><K>Shift</K> + its key, <K>Shift</K>-click or right-click its pad</td></tr>
           <tr><td>Crossfader</td><td><K>←</K> <K>→</K> move · <K>↓</K> centre</td></tr>
+          <tr><td>Effects</td><td><K>W</K> Deck A effect 1 on/off · <K>I</K> Deck B effect 1 on/off · <K>Esc</K> all effects dry</td></tr>
           <tr><td>Sampler</td><td><K>Z</K> <K>X</K> <K>C</K> <K>V</K> <K>B</K> <K>N</K> <K>M</K> <K>,</K></td></tr>
           <tr><td>Waveforms</td><td>drag = scrub / scratch · mouse wheel = zoom</td></tr>
           <tr><td>Library</td><td><K>↑</K> <K>↓</K> select · <K>Enter</K> or double-click loads · drag a row onto a deck · <K>Ctrl</K>/<K>Shift</K>-click selects several</td></tr>
@@ -129,7 +134,8 @@ export function Workstation() {
         <Guard name="mixer" inline><Mixer /></Guard>
         <Guard name="Deck B" inline><Deck id="B" /></Guard>
       </div>
-      <div className="px-2 pb-2"><Guard name="effects and sampler"><PerformanceStrip onHelp={() => setHelp(true)} /></Guard></div>
+      <Guard name="effects"><FxPanel /></Guard>
+      <div className="px-2 pb-2"><Guard name="sampler and recorder"><PerformanceStrip onHelp={() => setHelp(true)} /></Guard></div>
       <LibraryHandle target={lib} />
       <div ref={lib} className={`flex flex-col ${bottom === 'drums' ? 'min-h-[290px]' : 'min-h-[220px]'}`} style={libHeight ? { height: libHeight, flex: 'none' } : { flex: '1 1 260px' }}>
         {bottom === 'drums' ? <Guard name="drum machine" inline><DrumMachine /></Guard> : <Guard name="library" inline><Library /></Guard>}

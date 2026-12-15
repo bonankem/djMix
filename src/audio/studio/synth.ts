@@ -127,12 +127,15 @@ export function playPadSound(ctx: AudioContext, dest: AudioNode, s: PadSound, wh
       break;
     }
     case 'scratch': {
-      const o = osc(ctx, 'sawtooth', 220, t, 0.7);
-      const hits: [number, number][] = [[0, 900], [0.14, 160], [0.27, 1100], [0.38, 140], [0.52, 700]];
-      for (const [dt, f] of hits) o.frequency.exponentialRampToValueAtTime(f, t + dt + 0.1);
-      const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.02); g.gain.setValueAtTime(0.5, t + 0.55); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
-      o.connect(filt(ctx, 'bandpass', 1400, 1.5)).connect(g).connect(dest);
-      noise(ctx, t, 0.7).connect(filt(ctx, 'bandpass', 2500, 1)).connect(env(ctx, dest, t, 0.12, 0.01, 0.6));
+      // a record being dragged under the needle: groove noise whose pitch follows the hand, chopped by the crossfader
+      const bp = filt(ctx, 'bandpass', 600, 2.2);
+      const hits: [number, number][] = [[0, 2400], [0.14, 500], [0.27, 2800], [0.38, 450], [0.52, 1800]];
+      for (const [dt, f] of hits) bp.frequency.exponentialRampToValueAtTime(f, t + dt + 0.1);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t);
+      for (const [dt] of hits) { g.gain.linearRampToValueAtTime(0.9, t + dt + 0.015); g.gain.linearRampToValueAtTime(0.15, t + dt + 0.11); }
+      g.gain.linearRampToValueAtTime(0.0001, t + 0.72);
+      noise(ctx, t, 0.75).connect(bp).connect(g).connect(dest);
+      noise(ctx, t, 0.75).connect(filt(ctx, 'highpass', 5000)).connect(env(ctx, dest, t, 0.08, 0.01, 0.6));
       break;
     }
     case 'impact': {
@@ -151,9 +154,6 @@ export function playPadSound(ctx: AudioContext, dest: AudioNode, s: PadSound, wh
       if (up) { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.55, t + len); g.gain.linearRampToValueAtTime(0.0001, t + len + 0.05); }
       else { g.gain.setValueAtTime(0.55, t); g.gain.exponentialRampToValueAtTime(0.0001, t + len); }
       noise(ctx, t, len + 0.1).connect(bp).connect(g).connect(dest);
-      const o = osc(ctx, 'sawtooth', up ? 110 : 880, t, len);
-      o.frequency.exponentialRampToValueAtTime(up ? 880 : 110, t + len);
-      const og = ctx.createGain(); og.gain.value = 0.06; o.connect(filt(ctx, 'lowpass', 2000)).connect(og).connect(g);
       break;
     }
     case 'fill': {
