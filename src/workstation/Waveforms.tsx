@@ -127,6 +127,7 @@ function drawRuler(g: CanvasRenderingContext2D, y0: number, W: number, zoom: num
 export function Waveforms() {
   const cv = useRef<HTMLCanvasElement>(null);
   const phase = useRef<HTMLSpanElement>(null);
+  const lastSig = useRef('');
   const compact = useDJ((s) => s.ui.bottom === 'drums');
   const zoom = useDJ((s) => s.ui.zoom);
   const quant = useDJ((s) => s.ui.quant);
@@ -142,6 +143,11 @@ export function Waveforms() {
     const W = c.clientWidth, H = c.clientHeight;
     if (!W || !H) return;
     const dpr = window.devicePixelRatio || 1;
+    // paused and nothing edited since the last frame: keep the picture, skip the redraw
+    const dk = (d: DeckUnit) => `${d.loaded}|${d.getPos().toFixed(3)}|${d.rate}|${d.cue}|${d.loop.on}|${d.loop.s}|${d.loop.e}|${d.hot.length}|${d.mem.length}|${d.grid?.downbeat}|${d.grid?.bpm}`;
+    const sig = `${W}|${H}|${dpr}|${zoomRef.current}|${dk(dj.decks.A)}|${dk(dj.decks.B)}|${dj.decks.A.hot.map((h) => h?.t ?? '').join()}|${dj.decks.B.hot.map((h) => h?.t ?? '').join()}`;
+    if (sig === lastSig.current) return;
+    lastSig.current = sig;
     if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
     const g = c.getContext('2d');
     if (!g) return;

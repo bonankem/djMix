@@ -4,6 +4,7 @@ import { useView } from '../../store/useView';
 import { dj, type DeckUnit } from './engine';
 import { beatLen, phaseDiff, rangeFor } from './grid';
 import { LIVE_THRESHOLD, otherDeck, type DeckId } from './safe';
+import { markPlayed, usePlays } from './plays';
 import { chooseShape, choosePlayLen, planTransition, rankCandidates, vibeOf, energyTargetFor, type DeckView, type EntryKind, type LengthId, type Pick, type Plan, type Shape, type StyleId, type VibeId } from './autoplan';
 import { startTicker } from './ticker';
 import { lengthBias, profileOf } from './intel';
@@ -293,6 +294,7 @@ class AutoDJ {
       if (dj.ctx.state !== 'running') { this.say('The browser is holding the audio: click anywhere on the page to let it play.', 'holding'); void dj.resume(); return; }
       this.claim(pick.id);
       pick.play();
+      markPlayed(pick.trackId);
       this.note(`Started Deck ${pick.id}: ${title(pick.trackId)}`);
       this.say(`Deck ${pick.id} started: ${title(pick.trackId)}`, 'starting');
       patch({ active: pick.id, incoming: otherDeck(pick.id), currentId: pick.trackId, nextId: pick.trackId === s.nextId ? null : s.nextId, plan: null, reason: s.nextId === pick.trackId ? '' : s.reason });
@@ -429,7 +431,7 @@ class AutoDJ {
         if (g !== this.gen) return;
         const cur = act && dj.decks[act].trackId ? useStore.getState().tracks[dj.decks[act].trackId!] ?? null : null;
         const v = vibeOf(st().vibe);
-        const opts = { history: this.history, exclude: new Set([...this.failed, ...this.skipped]), vibe: v, energy: energyTargetFor(v, st().energy, this.count), limit: 8 };
+        const opts = { plays: usePlays.getState().n, history: this.history, exclude: new Set([...this.failed, ...this.skipped]), vibe: v, energy: energyTargetFor(v, st().energy, this.count), limit: 8 };
         let picks = rankCandidates(cur, useStore.getState().tracks, opts);
         if (!picks.length && this.skipped.size) { this.skipped.clear(); picks = rankCandidates(cur, useStore.getState().tracks, { ...opts, exclude: new Set(this.failed) }); }
         if (!picks.length) {
@@ -532,6 +534,7 @@ class AutoDJ {
     if (this.holding === m.out) { m.out.exitLoop(); this.holding = null; }
     m.out.setEq('lo', 0); m.inc.setEq('lo', 0);
     if (outId) this.history.push(outId);
+    markPlayed(m.inc.trackId);
     this.count++;
     const sh = this.shape && this.shape.trackId === m.inc.trackId ? this.shape.shape : null;
     this.onAir = { deck: m.inc.id, trackId: m.inc.trackId, entryPos: m.plan.inPos, playLen: sh ? sh.playLen : null, kind: sh ? sh.entryKind : 'start' };

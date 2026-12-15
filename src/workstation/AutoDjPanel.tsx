@@ -3,6 +3,7 @@ import { useStore } from '../store/useStore';
 import { autodj, useAutoDJ, type Stage } from '../audio/dj/autodj';
 import { LENGTHS, VIBES, vibeOf, type LengthId, type StyleId, type VibeId } from '../audio/dj/autoplan';
 import { DECK_COLOR } from '../audio/dj/engine';
+import { usePlays } from '../audio/dj/plays';
 import { useDJ } from '../audio/dj/store';
 import { Btn, mmss, useFrame } from './controls';
 
@@ -34,6 +35,11 @@ function Live() {
   );
 }
 
+function PlayedTag({ id }: { id: string | null }) {
+  const n = usePlays((s) => (id ? s.n[id] ?? 0 : 0));
+  return n > 0 ? <span className="ml-1.5 rounded bg-sky-400/20 px-1.5 text-[10.5px] font-bold text-sky-200">PLAYED{n > 1 ? ` ×${n}` : ''}</span> : null;
+}
+
 function Choose({ onClose }: { onClose: () => void }) {
   const c = useAutoDJ((s) => s.candidates), next = useAutoDJ((s) => s.nextId);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
@@ -46,7 +52,7 @@ function Choose({ onClose }: { onClose: () => void }) {
         return (
           <button key={p.id} role="option" aria-selected={p.id === next} type="button" onClick={() => { autodj.setNext(p.id, true); onClose(); }}
             className={`block w-full rounded px-2 py-1 text-left hover:bg-white/[0.08] ${p.id === next ? 'bg-white/[0.06]' : ''}`}>
-            <span className="block truncate text-[13px] font-medium">{n.title} <span className="font-normal text-white/55">{n.artist}</span></span>
+            <span className="block truncate text-[13px] font-medium">{n.title} <span className="font-normal text-white/55">{n.artist}</span><PlayedTag id={p.id} /></span>
             <span className="block truncate text-[11.5px] text-white/55">{p.reason}</span>
           </button>
         );
@@ -123,7 +129,7 @@ export function AutoDjPanel() {
                 <button type="button" onClick={() => setPick((v) => !v)} aria-expanded={pick} className="rounded border border-white/20 px-1.5 text-[11px] font-semibold normal-case tracking-normal text-white/85 hover:bg-white/10">Choose ▾</button>
               </span>
             </div>
-            <div className="truncate">{s.nextId ? <><DeckTag id={s.incoming} /><b className="font-semibold">{nxt.title}</b> <span className="text-white/55">{nxt.artist}</span></> : <span className="text-white/55">{busy ? 'Selecting…' : 'No track chosen yet'}</span>}</div>
+            <div className="truncate">{s.nextId ? <><DeckTag id={s.incoming} /><b className="font-semibold">{nxt.title}</b> <span className="text-white/55">{nxt.artist}</span><PlayedTag id={s.nextId} /></> : <span className="text-white/55">{busy ? 'Selecting…' : 'No track chosen yet'}</span>}</div>
             {pick && <Choose onClose={() => setPick(false)} />}
           </div>
           {!easy && <div className="min-w-0 rounded-md bg-white/[0.04] px-2 py-1">

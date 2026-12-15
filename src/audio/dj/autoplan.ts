@@ -85,7 +85,7 @@ export function vibeFit(t: TrackRecord, vibe: Vibe, energy: number): { score: nu
   return { score: w ? sum / w : 50, tagged, why };
 }
 
-export interface RankOptions { history: string[]; exclude: ReadonlySet<string>; vibe: Vibe; energy: number; limit?: number }
+export interface RankOptions { history: string[]; exclude: ReadonlySet<string>; vibe: Vibe; energy: number; limit?: number; plays?: Record<string, number> }
 
 /** Short, real reasons (taken from the two analyses) for choosing `b` after `a`. */
 export function explain(a: TrackRecord | null, b: TrackRecord, vibe: Vibe, energy: number, tagged: boolean, why = ''): string {
@@ -110,6 +110,7 @@ export function explain(a: TrackRecord | null, b: TrackRecord, vibe: Vibe, energ
 }
 
 /** Candidates for the song after `cur` (or the opening song when `cur` is null), best first. */
+/** (RankOptions gains `plays`: how often each song was already played by Auto-DJ) */
 export function rankCandidates(cur: TrackRecord | null, tracks: Record<string, TrackRecord>, o: RankOptions): Pick[] {
   const all = Object.values(tracks).filter((t) => t.status !== 'error' && !o.exclude.has(t.id) && (!cur || t.id !== cur.id) && playableAsSong(profileOf(t)));
   const recent = new Set(o.history.slice(-Math.min(10, Math.max(0, all.length - 2))));
@@ -142,6 +143,8 @@ export function rankCandidates(cur: TrackRecord | null, tracks: Record<string, T
     if (f.extended) score += 3; if (f.intro) score += 2; if (f.live && !tagBias) score -= 5; if (f.cover) score -= 3;
     if (f.slowed && o.vibe.id !== 'smooth') score -= 14;
     if (f.instrumental && o.vibe.id === 'party') score -= 3;
+    const pl = o.plays?.[t.id] ?? 0;
+    if (pl > 0) score -= Math.min(24, 6 + 5 * pl);      // already played: fine to repeat, but everything fresh goes first
     if (!t.analysis) score -= 12; // an analysed track can be beat-matched; prefer it
     out.push({ id: t.id, score, reason: explain(cur, t, o.vibe, o.energy, fit.tagged, fit.why), vibeMatch: fit.tagged });
   }

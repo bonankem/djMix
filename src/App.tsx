@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { engine, hasAnyTrack, useStore } from './store/useStore';
 import { collectDropped, pickFiles } from './lib/picker';
 import { scanDropped } from './lib/importer';
@@ -8,18 +8,18 @@ import { fmtTime } from './lib/format';
 import { useDrumKeys, useHotkeys, useMediaSession } from './hooks';
 import { AutopilotBar, AutopilotButton, DrumStrip } from './components/Performance';
 import { Drawer } from './components/Drawer';
-import { HistoryPanel } from './components/HistoryPanel';
+const HistoryPanel = lazy(() => import('./components/HistoryPanel').then((m) => ({ default: m.HistoryPanel })));
 import { Hero } from './components/Hero';
 import { DownloadIcon, GearIcon, HeadphonesIcon, HistoryIcon, MusicIcon, PlusIcon, SparkIcon, UploadIcon } from './components/Icons';
 import { Playlist } from './components/Playlist';
 import { Player } from './components/Player';
 import { PlayButton } from './components/Controls';
 import { Artwork } from './components/Artwork';
-import { SettingsPanel } from './components/SettingsPanel';
-import { FetchPanel } from './components/FetchPanel';
-import { DevicesPanel } from './components/DevicesPanel';
+const SettingsPanel = lazy(() => import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })));
+const FetchPanel = lazy(() => import('./components/FetchPanel').then((m) => ({ default: m.FetchPanel })));
+const DevicesPanel = lazy(() => import('./components/DevicesPanel').then((m) => ({ default: m.DevicesPanel })));
 import { AllMusic } from './components/AllMusic';
-import { StudioPanel } from './components/StudioPanel';
+const StudioPanel = lazy(() => import('./components/StudioPanel').then((m) => ({ default: m.StudioPanel })));
 import { initStudio, openStudio, setStudio, useStudio } from './audio/studio/studio';
 import { Workstation } from './workstation/Workstation';
 import { dj } from './audio/dj/engine';
@@ -199,12 +199,12 @@ export default function App() {
       <Toast />
 
       <Guard name="import window"><ImportDialog /></Guard>
-      <Drawer open={panel === 'settings'} onClose={close} title="Settings"><SettingsPanel /></Drawer>
+      <Drawer open={panel === 'settings'} onClose={close} title="Settings"><Suspense fallback={null}><SettingsPanel /></Suspense></Drawer>
       <Drawer open={panel === 'music'} onClose={close} title="All music" wide modeless><Guard name="library"><AllMusic /></Guard></Drawer>
-      <Drawer open={studioOpen} onClose={() => setStudio({ open: false })} title="Studio" wide modeless><Guard name="studio"><StudioPanel /></Guard></Drawer>
-      <Drawer open={panel === 'devices'} onClose={close} title="Audio devices"><DevicesPanel /></Drawer>
-      <Drawer open={panel === 'fetch'} onClose={close} title="Get music"><FetchPanel /></Drawer>
-      <Drawer open={panel === 'history'} onClose={close} title="Mix history"><Guard name="history"><HistoryPanel /></Guard></Drawer>
+      <Drawer open={studioOpen} onClose={() => setStudio({ open: false })} title="Studio" wide modeless><Guard name="studio"><Suspense fallback={null}><StudioPanel /></Suspense></Guard></Drawer>
+      <Drawer open={panel === 'devices'} onClose={close} title="Audio devices"><Suspense fallback={null}><DevicesPanel /></Suspense></Drawer>
+      <Drawer open={panel === 'fetch'} onClose={close} title="Get music"><Suspense fallback={null}><FetchPanel /></Suspense></Drawer>
+      <Drawer open={panel === 'history'} onClose={close} title="Mix history"><Guard name="history"><Suspense fallback={null}><HistoryPanel /></Suspense></Guard></Drawer>
 
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-ink-950/80 backdrop-blur-md">
