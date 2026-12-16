@@ -4,6 +4,7 @@ import {
   BASS_CUT_DB, beatPhase, fadeInGain, fadeOutGain, hasGrid, inHighDb, inLowDb, matchTempo, outHighDb, outLowDb,
   phaseError, planTransition, type PlanMode, type TransitionPlan,
 } from './transition';
+import { overlapGains, overlapStrips, ride } from './dj/moves';
 import { output } from './output';
 import { sharedContext } from './context';
 import { mediaProblem } from './mediaCheck';
@@ -69,6 +70,9 @@ interface Deck {
   low: BiquadFilterNode;
   mid: BiquadFilterNode;
   high: BiquadFilterNode;
+  /** transparent (20 Hz / 20 kHz) except during a filter-sweep transition */
+  hp: BiquadFilterNode;
+  lp: BiquadFilterNode;
   fader: GainNode;
   trackId: string | null;
   url: string | null;
@@ -92,6 +96,8 @@ interface Tx {
   committed: boolean;
   seekCooldown: number;
   bRate: number;
+  /** tempo meeting: set when the mix starts (rates of both decks then, and the factor they end at) */
+  meetBase: { r0: number; b0: number; fEnd: number } | null;
   mode: PlanMode;
   kickTimer: number | null;
 }
@@ -171,9 +177,11 @@ export class AutoDJEngine {
       const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 180; low.gain.value = 0;
       const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1200; mid.Q.value = 0.7; mid.gain.value = 0;
       const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 4200; high.gain.value = 0;
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 20; hp.Q.value = 0.7;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 20000; lp.Q.value = 0.7;
       const fader = ctx.createGain(); fader.gain.value = 0;
-      src.connect(trim).connect(low).connect(mid).connect(high).connect(fader).connect(this.deckBus);
-      const deck: Deck = { idx, el, trim, low, mid, high, fader, trackId: null, url: null, ready: false, token: 0, baseRate: 1 };
+      src.connect(trim).connect(low).connect(mid).connect(high).connect(hp).connect(lp).connect(fader).connect(this.deckBus);
+      const deck: Deck = { idx, el, trim, low, mid, high, hp, lp, fader, trackId: null, url: null, ready: false, token: 0, baseRate: 1 };
       el.addEventListener('error', () => this.onDeckError(deck));
       return deck;
     };
@@ -192,7 +200,7 @@ export class AutoDJEngine {
     if (this.decks) {
       for (const d of this.decks) {
         this.unload(d);
-        try { d.trim.disconnect(); d.low.disconnect(); d.mid.disconnect(); d.high.disconnect(); d.fader.disconnect(); } catch { /* already disconnected */ }
+        try { d.trim.disconnect(); d.low.disconnect(); d.mid.disconnect(); d.high.disconnect(); d.hp.disconnect(); d.lp.disconnect(); d.fader.disconnect(); } catch { /* already disconnected */ }
       }
       output.release(this.analyser);
       this.onGraph?.(null);
@@ -357,7 +365,8 @@ export class AutoDJEngine {
 
   private resetDeckGains(d: Deck, fader: number) {
     const now = this.ctx!.currentTime;
-    for (const p of [d.fader.gain, d.low.gain, d.mid.gain, d.high.gain]) { p.cancelScheduledValues(0); }
+    for (const p of [d.fader.gain, d.low.gain, d.mid.gain, d.high.gain, d.hp.frequency, d.lp.frequency]) { p.cancelScheduledValues(0); }
+    d.hp.frequency.setValueAtTime(20, now); d.lp.frequency.setValueAtTime(20000, now); d.hp.Q.value = 0.7; d.lp.Q.value = 0.7;
     d.fader.gain.setValueAtTime(fader, now);
     d.low.gain.setValueAtTime(0, now); d.mid.gain.setValueAtTime(0, now); d.high.gain.setValueAtTime(0, now);
   }
@@ -700,7 +709,7 @@ export class AutoDJEngine {
     try {
       const s = this.host.getSettings();
       const plan = planTransition({
-        a, b, fromPos, rateA, mode, personality: s.personality, tempoMatch: s.tempoMatch, eqMix: s.eqMix, keyAware: s.keyAware,
+        a, b, fromPos, rateA, mode, personality: s.personality, tempoMatch: s.tempoMatch, eqMix: s.eqMix, keyAware: s.keyAware, moves: true,
       });
       // damaged analysis data can produce NaN timings that would arm a mix which never starts: refuse those
       const ok = [plan.aMixStart, plan.duration, plan.bStart, plan.bRate, plan.octave].every(Number.isFinite) && plan.duration > 0 && plan.aMixStart >= 0 && plan.bStart >= 0 && plan.bRate > 0.4 && plan.bRate < 2.5;
@@ -777,7 +786,7 @@ export class AutoDJEngine {
     this.resetDeckGains(to, 0);
     const tx: Tx = {
       id: ++this.txCounter, plan, from, to, fromTrack, toTrack, startCtx, endCtx: startCtx + plan.duration, bStartCtx,
-      bPlaying: false, started: false, committed: false, seekCooldown: 0, bRate, mode, kickTimer: null,
+      bPlaying: false, started: false, committed: false, seekCooldown: 0, bRate, meetBase: null, mode, kickTimer: null,
     };
     this.tx = tx;
     this.applyAutomation(tx, 0);
@@ -818,6 +827,23 @@ export class AutoDJEngine {
       for (let i = 0; i < N; i++) c[i] = f(fromU + ((1 - fromU) * i) / (N - 1));
       p.setValueCurveAtTime(c, t0, Math.max(0.02, tx.startCtx + dur - t0));
     };
+    const P = tx.plan;
+    if (P.shaped && P.eq && P.vary) {
+      // shaped overlap: fader rides with a cut-in curve, mids and highs arrive before the bass, and (filter move) the old song is high-passed away
+      const mv = P.move ?? 'blend', long = P.duration >= 6, bass = P.kind === 'beatmatched' || mv === 'filter';
+      const G = (u: number) => overlapGains(mv, u, long), S = (u: number) => overlapStrips(mv, u, P.vary!, bass);
+      const db = (k: number) => (k >= 0 ? k * 6 : k * 26);
+      set(tx.from.fader.gain, (u) => G(u).out); set(tx.to.fader.gain, (u) => G(u).inc);
+      set(tx.from.low.gain, (u) => db(S(u).out.lo)); set(tx.to.low.gain, (u) => db(S(u).inc.lo));
+      set(tx.from.mid.gain, (u) => db(S(u).out.mid)); set(tx.to.mid.gain, (u) => db(S(u).inc.mid));
+      set(tx.from.high.gain, (u) => db(S(u).out.hi)); set(tx.to.high.gain, (u) => db(S(u).inc.hi));
+      if (mv === 'filter') {
+        tx.from.hp.Q.value = 1.6; tx.to.lp.Q.value = 1.6;
+        set(tx.from.hp.frequency, (u) => 20 * Math.pow(400, Math.max(0, S(u).out.filt)));
+        set(tx.to.lp.frequency, (u) => 20000 * Math.pow(0.01, Math.max(0, -S(u).inc.filt)));
+      }
+      return;
+    }
     set(tx.from.fader.gain, fadeOutGain);
     set(tx.to.fader.gain, fadeInGain);
     if (tx.plan.eq) {
@@ -847,8 +873,10 @@ export class AutoDJEngine {
     if (!tx.started || hard) {
       const audible = tx.started;
       const secs = audible ? 0.45 : 0.01;
-      ramp(tx.from.fader.gain, 1, secs); ramp(tx.from.low.gain, 0, secs); ramp(tx.from.high.gain, 0, secs);
-      ramp(tx.to.fader.gain, 0, secs); ramp(tx.to.low.gain, 0, secs); ramp(tx.to.high.gain, 0, secs);
+      ramp(tx.from.fader.gain, 1, secs); ramp(tx.from.low.gain, 0, secs); ramp(tx.from.high.gain, 0, secs); ramp(tx.from.mid.gain, 0, secs);
+      ramp(tx.to.fader.gain, 0, secs); ramp(tx.to.low.gain, 0, secs); ramp(tx.to.high.gain, 0, secs); ramp(tx.to.mid.gain, 0, secs);
+      ramp(tx.from.hp.frequency, 20, secs); ramp(tx.from.lp.frequency, 20000, secs); ramp(tx.to.hp.frequency, 20, secs); ramp(tx.to.lp.frequency, 20000, secs);
+      if (tx.meetBase) tx.from.el.playbackRate = tx.from.baseRate;
       const to = tx.to;
       const tok = to.token;
       window.setTimeout(() => { if (to.token === tok && this.active !== to) { to.el.pause(); } }, secs * 1000 + 60);
@@ -864,11 +892,13 @@ export class AutoDJEngine {
     const now = this.ctx.currentTime;
     const ramp = (p: AudioParam, to: number) => { const v = p.value; p.cancelScheduledValues(0); p.setValueAtTime(v, now); p.linearRampToValueAtTime(to, now + secs); };
     ramp(tx.from.fader.gain, 0); ramp(tx.to.fader.gain, 1);
-    ramp(tx.from.low.gain, 0); ramp(tx.to.low.gain, 0); ramp(tx.from.high.gain, 0); ramp(tx.to.high.gain, 0);
+    ramp(tx.from.low.gain, 0); ramp(tx.to.low.gain, 0); ramp(tx.from.high.gain, 0); ramp(tx.to.high.gain, 0); ramp(tx.from.mid.gain, 0); ramp(tx.to.mid.gain, 0);
+    ramp(tx.from.hp.frequency, 20); ramp(tx.from.lp.frequency, 20000); ramp(tx.to.hp.frequency, 20); ramp(tx.to.lp.frequency, 20000);
     if (!tx.bPlaying) this.kickB(tx);
     tx.startCtx = now;
     tx.endCtx = now + secs;
-    tx.plan = { ...tx.plan, duration: secs };
+    tx.plan = { ...tx.plan, duration: secs, meet: 0, shaped: false };
+    tx.meetBase = null;
     tx.started = true;
     tx.mode = 'skip';
     if (!tx.committed) this.commit(tx);
@@ -880,6 +910,7 @@ export class AutoDJEngine {
     if (!tx.committed) this.commit(tx);
     this.tx = null;
     this.unload(tx.from);
+    tx.to.baseRate = tx.bRate;                       // after a tempo meeting the new song carries on (and glides back) from where it is
     this.resetDeckGains(tx.to, 1);
     tx.to.el.playbackRate = tx.to.baseRate;
     this.active = tx.to;
@@ -1048,6 +1079,16 @@ export class AutoDJEngine {
     if (!tx.started && now >= tx.startCtx) { tx.started = true; this.emitSnapshot(); }
     if (tx.started && !tx.committed && u >= 0.5) this.commit(tx);
 
+    // tempo meeting: both decks ride to a point between the two tempos, so neither has to move the whole gap
+    if (tx.plan.meet && tx.started && tx.plan.phaseLock) {
+      const An0 = tx.fromTrack.analysis, Bn0 = tx.toTrack.analysis;
+      if (!tx.meetBase && hasGrid(An0) && hasGrid(Bn0)) {
+        const r0 = tx.from.el.playbackRate, T0 = An0.bpm * r0, bN = Bn0.bpm * tx.plan.octave;
+        tx.meetBase = { r0, b0: tx.bRate, fEnd: (T0 + tx.plan.meet * (bN - T0)) / T0 };
+      }
+      const mb = tx.meetBase;
+      if (mb) { const f = 1 + (mb.fEnd - 1) * ride(u); tx.from.el.playbackRate = mb.r0 * f; tx.bRate = mb.b0 * f; }
+    }
     // phase lock the incoming deck to the outgoing deck's beat grid
     if (tx.plan.phaseLock && tx.bPlaying) {
       const An = tx.fromTrack.analysis, Bn = tx.toTrack.analysis;

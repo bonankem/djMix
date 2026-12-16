@@ -26,6 +26,9 @@ export function groupBy(tracks: TrackRecord[], kind: 'collections' | 'genres' | 
 /** [collection, ...sub-folders] of a track; individually imported files live under "Imported files". */
 export const folderParts = (t: TrackRecord): string[] => (t.collection ? [t.collection, ...(t.folder ? t.folder.split('/').filter(Boolean) : [])] : [UNSORTED]);
 
+/** Is the song in this folder (or one of its sub-folders)? */
+export const inFolder = (t: TrackRecord, path: string[]): boolean => { const p = folderParts(t); return p.length >= path.length && path.every((x, i) => p[i] === x); };
+
 /** Folders directly below `path` plus how many songs each holds (recursively), and the songs that sit exactly at `path`. */
 export function folderLevel(tracks: TrackRecord[], path: string[]): { folders: Group[]; here: TrackRecord[]; total: number } {
   const m = new Map<string, number>();

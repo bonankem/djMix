@@ -2,11 +2,15 @@ import { create } from 'zustand';
 import { prioritizeAnalysis, useStore } from '../../store/useStore';
 import { useView } from '../../store/useView';
 import { dj, type DeckUnit } from './engine';
-import { beatLen, phaseDiff, rangeFor } from './grid';
+import { beatLen } from './grid';
 import { LIVE_THRESHOLD, otherDeck, type DeckId } from './safe';
 import { usePlays } from './plays';
 import { chooseShape, choosePlayLen, planTransition, rankCandidates, vibeOf, energyTargetFor, type DeckView, type EntryKind, type LengthId, type Pick, type Plan, type Shape, type StyleId, type VibeId } from './autoplan';
 import { startTicker } from './ticker';
+import { MixPerformer } from './perform';
+import { playScopeLabel, playScopePath, scopedTracks, usePlayScope } from '../../store/usePlayScope';
+import { inFolder } from '../../lib/library';
+import { MOVE_LABEL, glideEase, glideSeconds, type MoveChoice, type MoveId } from './moves';
 import { lengthBias, profileOf } from './intel';
 
 /**
@@ -41,6 +45,12 @@ interface AutoState {
   /** energy target 0..1 for the next choices */
   energy: number;
   style: StyleId;
+  /** which transition trick to use: 'auto' picks one from the two songs */
+  move: MoveChoice;
+  /** the trick used by the transition that is under way or was last performed, and the DJ's rating of it (thumbs) */
+  lastMix: { move: MoveId; at: number; rated: 0 | 1 | -1 } | null;
+  /** thumbs-up / thumbs-down totals per trick (-3..3): they bias future choices */
+  scores: Partial<Record<MoveId, number>>;
   /** how long songs play before the hand-over */
   length: LengthId;
   log: LogItem[];
@@ -48,11 +58,13 @@ interface AutoState {
 
 const PREFS = 'afterbeat.autodj';
 function prefs(): Pick2 {
-  try { return { vibe: 'balanced', energy: 0.55, style: 'auto', length: 'auto', ...JSON.parse(localStorage.getItem(PREFS) || '{}') }; } catch { return { vibe: 'balanced', energy: 0.55, style: 'auto', length: 'auto' }; }
+  try { return { vibe: 'balanced', energy: 0.55, style: 'auto', length: 'auto', move: 'auto', ...JSON.parse(localStorage.getItem(PREFS) || '{}') }; } catch { return { vibe: 'balanced', energy: 0.55, style: 'auto', length: 'auto', move: 'auto' }; }
 }
-type Pick2 = { vibe: VibeId; energy: number; style: StyleId; length: LengthId };
+type Pick2 = { vibe: VibeId; energy: number; style: StyleId; length: LengthId; move: MoveChoice };
+const SCORES = 'afterbeat.autodj.moves';
+function loadScores(): Partial<Record<MoveId, number>> { try { return JSON.parse(localStorage.getItem(SCORES) || '{}'); } catch { return {}; } }
 
-const base = (): AutoState => ({ on: false, paused: false, stage: 'off', action: '', active: null, incoming: null, currentId: null, nextId: null, nextLocked: false, reason: '', candidates: [], plan: null, log: [], ...prefs() });
+const base = (): AutoState => ({ on: false, paused: false, stage: 'off', action: '', active: null, incoming: null, currentId: null, nextId: null, nextLocked: false, reason: '', candidates: [], plan: null, log: [], lastMix: null, scores: loadScores(), ...prefs() });
 export const useAutoDJ = create<AutoState>(() => base());
 
 const patch = (p: Partial<AutoState>) => {
@@ -65,7 +77,7 @@ const title = (id: string | null) => { const t = id ? useStore.getState().tracks
 const side = (d: DeckId) => (d === 'A' ? 0 : 1);
 const viewOf = (d: DeckUnit): DeckView => ({ analysis: d.analysis, dur: d.dur, rate: d.rate, pos: d.getPos() });
 
-interface Mix { t0: number; lenMs: number; x0: number; x1: number; out: DeckUnit; inc: DeckUnit; plan: Plan; lastEq: number; swapped: boolean }
+interface Mix { t0: number; perf: MixPerformer; out: DeckUnit; inc: DeckUnit; plan: Plan }
 interface Glide { deck: DeckUnit; from: number; t0: number; dur: number; last: number }
 
 class AutoDJ {
@@ -144,7 +156,7 @@ class AutoDJ {
     this.stopTick?.(); this.stopTick = null;
     if (dj.onUserCrossfade) dj.onUserCrossfade = null;
     const m = this.mix;
-    if (m) { for (const d of [m.out, m.inc]) if (d.eq.lo !== 0) d.setEq('lo', 0); }
+    if (m) m.perf.abort();
     if (this.holding?.loop.on) this.holding.exitLoop();
     this.holding = null;
     this.mix = null; this.glide = null; this.busy = false; this.skipReq = false; this.claimed = null; this.planKey = '';
@@ -183,7 +195,19 @@ class AutoDJ {
   setEnergy(e: number) { patch({ energy: clamp(e, 0.05, 0.95) }); this.savePrefs(); this.reselectAt = performance.now() + 900; }
   setLength(l: LengthId) { patch({ length: l }); this.savePrefs(); this.shape = null; this.onAir = null; this.planKey = ''; this.note(`Song length: ${l}`); }
   setStyle(s: StyleId) { patch({ style: s }); this.savePrefs(); this.planKey = ''; this.note(`Transition style: ${s}`); }
-  private savePrefs() { const s = st(); try { localStorage.setItem(PREFS, JSON.stringify({ vibe: s.vibe, energy: s.energy, style: s.style, length: s.length })); } catch { /* private mode */ } }
+  setMove(m: MoveChoice) { patch({ move: m }); this.savePrefs(); this.planKey = ''; this.note(`Transition move: ${m === 'auto' ? 'chosen for each pair' : MOVE_LABEL[m]}`); }
+  /** Thumbs up / down on the transition that just played: it makes that trick more or less likely next time. */
+  rateLast(v: 1 | -1) {
+    const lm = st().lastMix;
+    if (!lm) return;
+    const scores = { ...st().scores }, cur = scores[lm.move] ?? 0;
+    scores[lm.move] = clamp(cur - lm.rated + (lm.rated === v ? -v : v), -3, 3);
+    const rated = lm.rated === v ? 0 : v;
+    patch({ scores, lastMix: { ...lm, rated } });
+    try { localStorage.setItem(SCORES, JSON.stringify(scores)); } catch { /* private mode */ }
+    this.note(`${MOVE_LABEL[lm.move]}: ${rated > 0 ? 'liked' : rated < 0 ? 'disliked' : 'rating cleared'}`);
+  }
+  private savePrefs() { const s = st(); try { localStorage.setItem(PREFS, JSON.stringify({ vibe: s.vibe, energy: s.energy, style: s.style, length: s.length, move: s.move })); } catch { /* private mode */ } }
 
   /** Drop the choice for the next song (unless locked) so it is picked again with the new settings. */
   private reselect(why: string) {
@@ -191,6 +215,20 @@ class AutoDJ {
     if (!s.on || s.nextLocked || this.mix || s.stage === 'transition') return;
     if (s.nextId) { this.note(`Re-choosing the next song (${why})`); patch({ nextId: null, reason: '', plan: null }); this.planKey = ''; }
   }
+
+  /** Play only this folder: Auto-DJ starts (or, if it is running, mixes out of the current song at the next bar) and picks only from it. */
+  async playFolder(path: string[]) {
+    const n = Object.values(useStore.getState().tracks).filter((t) => inFolder(t, path) && t.status !== 'error').length;
+    if (!n) { useStore.getState().notify(`No playable songs in “${playScopeLabel(path)}”.`, 'error'); return; }
+    usePlayScope.getState().set(path);
+    this.skipped.clear();
+    if (!st().on) await this.start();
+    else if (!this.mix) { patch({ nextId: null, nextLocked: false, reason: '', plan: null }); this.planKey = ''; }
+    if (st().on && !this.mix && (dj.decks.A.playing || dj.decks.B.playing)) this.skipCurrent();
+    this.note(`Playing only “${playScopeLabel(path)}” (${n} songs)`);
+  }
+  /** The play scope changed while running: choose the next song again from the new pool (a locked choice is kept). */
+  onScopeChanged() { if (st().on && !this.mix) this.reselect('play folder changed'); }
 
   /** Choose the next song by hand. It is locked: Auto-DJ will not replace it. */
   setNext(id: string, lock = true) {
@@ -225,7 +263,7 @@ class AutoDJ {
   private onUserCrossfade() {
     if (!st().on || !this.mix) return;
     const m = this.mix;
-    for (const d of [m.out, m.inc]) if (d.eq.lo !== 0) d.setEq('lo', 0);
+    m.perf.abort();
     this.mix = null;
     patch({ paused: true, plan: null });
     this.say('You moved the crossfader, so Auto-DJ stopped the transition and is holding. Press Resume to continue.', 'holding');
@@ -239,7 +277,17 @@ class AutoDJ {
     const a = dj.decks[s.active];
     return { secs: Math.max(0, (p.startPos - a.getPos()) / Math.max(0.1, a.rate)) };
   }
-  mixProgress(): number | null { const m = this.mix; return m ? clamp((performance.now() - m.t0) / m.lenMs, 0, 1) : null; }
+  mixProgress(): number | null { const m = this.mix; return m ? m.perf.progress() : null; }
+  /** What the waveforms should draw: the planned (or running) hand-over on both lanes. Times are file seconds. */
+  window(): { out: DeckId; inc: DeckId; s: number; e: number; cut: number | null; tail: number; inPos: number; label: string; live: boolean; loop: { s: number; e: number } | null } | null {
+    const s = st();
+    const m = this.mix, p = m ? m.plan : s.on ? s.plan : null;
+    const out = m ? m.out.id : s.active, inc = m ? m.inc.id : s.incoming;
+    if (!p || !out || !inc) return null;
+    const rate = Math.max(0.1, dj.decks[out].rate), cut = p.leadWall > 0 || p.move === 'brake' ? p.startPos + p.leadWall * rate : null;
+    return { out, inc, s: p.startPos, e: cut !== null ? cut + p.tailWall * rate : p.startPos + p.lenFile, cut, tail: p.tailWall * rate, inPos: p.inPos, label: MOVE_LABEL[p.move].toUpperCase(), live: !!m, loop: p.loopOut };
+  }
+  mixMove(): MoveId | null { return this.mix ? this.mix.plan.move : null; }
   mixDecks(): { from: DeckId; to: DeckId } | null { return this.mix ? { from: this.mix.out.id, to: this.mix.inc.id } : null; }
 
   // ───────────── the loop (50 ms, on a worker clock; never blocks: loading and decoding are awaited) ─────────────
@@ -350,7 +398,8 @@ class AutoDJ {
       return;
     }
     // prepared: plan, count down, start
-    const key = `${act.trackId}|${inc.trackId}|${s.style}|${s.vibe}|${s.length}|${Math.round(act.rate * 200)}|${inc.analysis ? 1 : 0}|${this.skipReq ? 1 : 0}`;
+    const fxFree = this.fxFree();
+    const key = `${act.trackId}|${inc.trackId}|${s.style}|${s.move}|${s.vibe}|${s.length}|${Math.round(act.rate * 200)}|${inc.analysis ? 1 : 0}|${this.skipReq ? 1 : 0}|${fxFree ? 1 : 0}`;
     if (!this.shape || this.shape.trackId !== inc.trackId || this.shape.withGrid !== !!inc.analysis) {
       const v = vibeOf(s.vibe);
       this.shape = { trackId: inc.trackId!, withGrid: !!inc.analysis, shape: chooseShape(inc.analysis, inc.dur, v, energyTargetFor(v, s.energy, this.count), s.length, this.lastKind, Math.random, useStore.getState().tracks[inc.trackId!], this.switching) };
@@ -359,7 +408,13 @@ class AutoDJ {
     if (key !== this.planKey || (s.plan && s.plan.startPos < pos + 0.05 * act.rate && s.plan.startPos - pos < -1)) {
       this.planKey = key;
       const sh = this.shape.shape;
-      let plan = planTransition(viewOf(act), viewOf(inc), inc.cue, this.switching && s.style === 'auto' ? 'smooth' : s.style, vibeOf(s.vibe), pos, { playing: this.onAir ? { entryPos: this.onAir.entryPos, playLen: this.onAir.playLen } : undefined, entry: { entryPos: sh.entryPos, entryLabel: sh.entryLabel } });
+      // a skip or a genre switch is a plain, quick blend; otherwise the planner picks a move that suits the two songs
+      const move: MoveChoice = this.skipReq || this.switching ? 'blend' : s.move;
+      let plan = planTransition(viewOf(act), viewOf(inc), inc.cue, this.switching && s.style === 'auto' ? 'smooth' : s.style, vibeOf(s.vibe), pos, {
+        playing: this.onAir ? { entryPos: this.onAir.entryPos, playLen: this.onAir.playLen } : undefined,
+        entry: { entryPos: sh.entryPos, entryLabel: sh.entryLabel, entryKind: sh.entryKind },
+        move, fxFree, last: this.lastMove, score: s.scores,
+      });
       if (this.skipReq) plan = this.asap(plan, act);
       patch({ plan });
       this.note(`Plan: ${plan.text}`);
@@ -368,7 +423,7 @@ class AutoDJ {
     if (!plan) return;
     if (this.holding === act && act.loop.on) { // the song is only still playing because of the loop: hand over right now
       const g = act.grid;
-      plan = { ...plan, startPos: pos, lenFile: g ? 8 * beatLen(g) : 4 * act.rate, lenWall: g ? (8 * beatLen(g)) / act.rate : 4, anchor: 'beat', text: `${plan.text} (started from the loop)` };
+      plan = { ...plan, move: 'blend', moveWhy: '', leadWall: 0, tailWall: 0, bridgeBeats: 0, loopOut: null, meet: 0, horn: false, startPos: pos, lenFile: g ? 8 * beatLen(g) : 4 * act.rate, lenWall: g ? (8 * beatLen(g)) / act.rate : 4, anchor: 'beat', text: `${plan.text} (started from the loop)` };
       patch({ plan });
     }
     const left = (plan.startPos - pos) / Math.max(0.1, act.rate);
@@ -390,6 +445,10 @@ class AutoDJ {
     if (start > end - 0.5 * rate) start = Math.max(pos + 0.2 * rate, end - 1.0 * rate);
     return { ...plan, startPos: start, lenFile: len, lenWall: len / rate, anchor: g && plan.beatMatch ? 'bar' : 'time', text: `skip: ${plan.text.replace(/from .*?(?=,|$)/, 'from the next bar')}` };
   }
+
+  private lastMove: MoveId | null = null;
+  /** echo / reverb moves need both decks' effect slots: they are only used while the DJ has none switched on */
+  private fxFree(): boolean { return [dj.decks.A, dj.decks.B].every((d) => d.fxs.every((f) => !f.on) && !d.braking && !d.rolling); }
 
   private isPrepared(inc: DeckUnit): boolean {
     const id = st().nextId;
@@ -431,11 +490,13 @@ class AutoDJ {
         const cur = act && dj.decks[act].trackId ? useStore.getState().tracks[dj.decks[act].trackId!] ?? null : null;
         const v = vibeOf(st().vibe);
         const opts = { plays: usePlays.getState().n, history: this.history, exclude: new Set([...this.failed, ...this.skipped]), vibe: v, energy: energyTargetFor(v, st().energy, this.count), limit: 8 };
-        let picks = rankCandidates(cur, useStore.getState().tracks, opts);
-        if (!picks.length && this.skipped.size) { this.skipped.clear(); picks = rankCandidates(cur, useStore.getState().tracks, { ...opts, exclude: new Set(this.failed) }); }
+        const pool = scopedTracks(useStore.getState().tracks);   // "play only this folder" limits what Auto-DJ may pick
+        let picks = rankCandidates(cur, pool, opts);
+        if (!picks.length && this.skipped.size) { this.skipped.clear(); picks = rankCandidates(cur, pool, { ...opts, exclude: new Set(this.failed) }); }
         if (!picks.length) {
           patch({ candidates: [] });
-          this.say(act ? 'No other playable track in the library. The current song plays on; add more music.' : 'No playable track found in the library.', 'blocked');
+          const where = playScopePath() ? `the folder “${playScopeLabel(playScopePath())}”` : 'the library';
+          this.say(act ? `No other playable track in ${where}. The current song plays on.` : `No playable track found in ${where}.`, 'blocked');
           this.retryAt = performance.now() + 4000;
           return;
         }
@@ -485,77 +546,61 @@ class AutoDJ {
     this.skipReq = false;
     patch({ stage: 'transition', action: `Transition starting: Deck ${inc.id} comes in`, plan });
     if (dj.audible(out.id) < 0.5) this.claim(out.id);
-    inc.sync = false; out.sync = false;
-    inc.setPitch(0);
-    if (plan.beatMatch) { inc.setRange(rangeFor(plan.pitch)); inc.setPitch(plan.pitch); }
-    inc.setEq('lo', plan.bassSwap ? -1 : 0);
-    if (inc.fader < 0.9) inc.setFader(1);
-    let pos = plan.inPos;
-    const go = out.grid, gi = inc.grid;
-    if (plan.beatMatch && go && gi) pos = Math.max(0, plan.inPos - phaseDiff(gi, plan.inPos, go, out.getPos()) * beatLen(gi));
-    inc.seek(pos);
-    inc.play();
-    const x0 = dj.x, x1 = side(inc.id);
-    this.mix = { t0: performance.now(), lenMs: Math.max(120, plan.lenWall * 1000), x0, x1, out, inc, plan, lastEq: 0, swapped: false };
-    patch({ stage: 'mixing', action: `Mixing: Deck ${out.id} → Deck ${inc.id}`, nextId: st().nextId });
+    const perf = new MixPerformer(out, inc, plan);   // starts the move: EQ, filters, effects, tempo and the incoming deck
+    this.mix = { t0: performance.now(), perf, out, inc, plan };
+    this.lastMove = plan.move;
+    patch({ stage: 'mixing', action: `Mixing (${MOVE_LABEL[plan.move]}): Deck ${out.id} → Deck ${inc.id}`, nextId: st().nextId, lastMix: { move: plan.move, at: Date.now(), rated: 0 } });
     this.note(`Transition started: ${plan.text}`);
   }
 
   private stepMix() {
     const m = this.mix!;
-    const now = performance.now();
     // the incoming deck stopped (someone paused it): do not keep fading the audience into silence
-    if (!m.inc.playing && now - m.t0 > 400) {
-      for (const d of [m.out, m.inc]) if (d.eq.lo !== 0) d.setEq('lo', 0);
+    if (m.perf.incStopped()) {
+      m.perf.abort();
       this.mix = null;
       patch({ paused: true, plan: null });
       this.say(`Deck ${m.inc.id} was stopped during the transition, so Auto-DJ is holding. Press Resume to continue.`, 'holding');
       this.note('Incoming deck stopped: transition cancelled, holding');
       return;
     }
-    const p = clamp((now - m.t0) / m.lenMs, 0, 1);
-    const e = p * p * (3 - 2 * p);
-    dj.setCrossfader(m.x0 + (m.x1 - m.x0) * e, false);
-    if (m.plan.bassSwap && now - m.lastEq > 90) {
-      m.lastEq = now;
-      const k = clamp((p - 0.45) / 0.1, 0, 1);
-      m.out.setEq('lo', -k);
-      m.inc.setEq('lo', -1 + k);
-    }
-    if (p >= 1) this.finishMix(m);
-    else patch({ action: `Mixing: Deck ${m.out.id} → Deck ${m.inc.id} (${Math.round(p * 100)}%)` });
+    m.perf.step();
+    if (m.perf.finished()) this.finishMix(m);
+    else patch({ action: `Mixing (${MOVE_LABEL[m.plan.move]}): Deck ${m.out.id} → Deck ${m.inc.id} (${Math.round(m.perf.progress() * 100)}%)` });
   }
 
   private finishMix(m: Mix) {
-    dj.setCrossfader(m.x1, false);
     const outId = m.out.trackId;
-    m.out.pause();
-    if (this.holding === m.out) { m.out.exitLoop(); this.holding = null; }
-    m.out.setEq('lo', 0); m.inc.setEq('lo', 0);
+    m.perf.finish();                                 // stops the outgoing deck and puts every knob, filter and effect back
+    if (this.holding === m.out) this.holding = null;
     if (outId) this.history.push(outId);
     this.count++;
     const sh = this.shape && this.shape.trackId === m.inc.trackId ? this.shape.shape : null;
     this.onAir = { deck: m.inc.id, trackId: m.inc.trackId, entryPos: m.plan.inPos, playLen: sh ? sh.playLen : null, kind: sh ? sh.entryKind : 'start' };
     this.lastKind = this.onAir.kind; this.shape = null; this.switching = false;
     this.mix = null; this.planKey = ''; this.claimed = m.inc.id;
-    if (Math.abs(m.inc.pitch) > 0.002) this.glide = { deck: m.inc, from: m.inc.pitch, t0: performance.now(), dur: 12000, last: m.inc.pitch };
+    if (Math.abs(m.inc.pitch) > 0.002) this.glide = { deck: m.inc, from: m.inc.pitch, t0: performance.now(), dur: glideSeconds(m.inc.pitch) * 1000, last: m.inc.pitch };
     patch({ stage: 'complete', action: `Transition complete: Deck ${m.inc.id} is playing ${title(m.inc.trackId)}`, active: m.inc.id, incoming: m.out.id, currentId: m.inc.trackId, nextId: null, nextLocked: false, reason: '', plan: null, candidates: [] });
-    this.note(`Transition complete: now ${title(m.inc.trackId)}`);
+    this.note(`Transition complete (${MOVE_LABEL[m.plan.move]}): now ${title(m.inc.trackId)}`);
     this.retryAt = 0; this.say('Preparing the next track…', 'selecting');
   }
 
-  /** After a beat-matched mix, ease the new song back to its own tempo. Stops if the DJ touches the pitch fader. */
+  /** After a beat-matched mix, ease the new song back to its own tempo (slower for bigger changes). Stops if the DJ touches the pitch fader. */
   private runGlide() {
     const g = this.glide;
     if (!g) return;
     if (!g.deck.playing || Math.abs(g.deck.pitch - g.last) > 0.0015 || g.deck.sync) { this.glide = null; return; }
     const p = clamp((performance.now() - g.t0) / g.dur, 0, 1);
-    const v = g.from * (1 - p);
+    const v = g.from * (1 - glideEase(p));
     g.deck.setPitch(v); g.last = v;
     if (p >= 1) { g.deck.setPitch(0); this.glide = null; }
   }
 }
 
-const prefsOnly = () => { const p = prefs(); return { vibe: p.vibe, energy: p.energy, style: p.style, length: p.length }; };
+const prefsOnly = () => { const p = prefs(); return { vibe: p.vibe, energy: p.energy, style: p.style, length: p.length, move: p.move }; };
 
 export const autodj = new AutoDJ();
+usePlayScope.subscribe(() => autodj.onScopeChanged());
+
+// verification hook, next to the read-only one in useStore: lets a real-browser test drive and inspect the decks
+if (typeof window !== 'undefined') Object.assign(((window as unknown as { __afterbeat?: object }).__afterbeat ??= {}), { dj, autodj });

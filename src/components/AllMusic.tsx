@@ -13,6 +13,8 @@ import { pickAndScanFolder } from '../lib/importer';
 import { Artwork } from './Artwork';
 import { HeadphonesIcon } from './Icons';
 import { loadOnDeck } from '../audio/dj/actions';
+import { autodj } from '../audio/dj/autodj';
+import { PlayScopeChip } from './PlayScopeChip';
 
 export const BAND_STYLE: Record<Compat['band'], { bg: string; label: string }> = {
   excellent: { bg: 'bg-[#22c55e] text-black', label: 'Excellent' },
@@ -251,11 +253,13 @@ export function AllMusic() {
             <button key={v} role="tab" aria-selected={browse === v} onClick={() => goBrowse(v)} className={`h-8 rounded-full px-3 text-[12px] font-medium ring-1 transition ${browse === v ? 'bg-white text-ink-950 ring-transparent' : 'text-white/70 ring-white/15 hover:bg-white/10'}`}>{l}</button>
           ))}
           <button onClick={() => void pickAndScanFolder()} className="h-8 rounded-full px-3 text-[12px] font-medium text-lime ring-1 ring-lime/40 hover:bg-lime/10">+ Import folder</button>
+          <PlayScopeChip />
         </div>
         {(scope && (browse === 'collections' || browse === 'genres' || browse === 'artists' || browse === 'albums' || browse === 'playlists')) || (browse === 'folders' && path.length > 0) ? (
           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <button className="text-lime" onClick={() => (browse === 'folders' ? setPath((p) => p.slice(0, -1)) : setScope(null))}>← Back</button>
             <span className="font-medium">{browse === 'folders' ? path.join(' › ') : scopeLabel(scope)}</span>
+            {browse === 'folders' && path.length > 0 && <button className="rounded-full bg-lime px-3 py-1 font-semibold text-ink-950 hover:brightness-110" title="Play only the songs in this folder (and its sub-folders)" onClick={() => (view === 'decks' ? void autodj.playFolder(path) : useStore.getState().playFolder(path))}>▶ Play this folder · {folderLevel(all, path).total}</button>}
             {scope && (scope.kind === 'collections' || scope.kind === 'playlists') && <button className="rounded-full px-2.5 py-1 ring-1 ring-white/15 hover:bg-white/10" onClick={() => setEdit({ kind: 'rename', value: scope.kind === 'playlists' ? (playlists.find((p) => p.id === scope.key)?.name ?? '') : scope.key })}>Rename</button>}
             {scope?.kind === 'playlists' && <button className="rounded-full px-2.5 py-1 ring-1 ring-white/15 hover:bg-white/10" onClick={() => { deletePlaylist(scope.key); setScope(null); }}>Delete playlist</button>}
           </div>

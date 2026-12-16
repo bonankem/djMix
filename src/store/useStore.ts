@@ -8,6 +8,8 @@ import { hashString, isAudioFile, titleFromFileName } from '../lib/format';
 import { probeDuration, readMetadata, resizeArtwork } from '../lib/metadata';
 import { output } from '../audio/output';
 import { useLibrary } from './useLibrary';
+import { playScopePath, scopedTracks, usePlayScope, playScopeLabel } from './usePlayScope';
+import { inFolder } from '../lib/library';
 import { previewStart } from '../audio/outputLogic';
 import { rankNext } from '../audio/autopick';
 import { scoreCompat } from '../audio/compat';
@@ -50,6 +52,8 @@ interface State {
   shuffle(): void;
   autoArrange(): void;
   playNow(id: string): void;
+  /** Play only the songs of this folder (and its sub-folders): sets the play scope, queues them and starts the first. */
+  playFolder(path: string[]): void;
   clearLibrary(): Promise<void>;
   updateSettings(p: Partial<Settings>): void;
   notify(text: string, kind?: Notice['kind']): void;
@@ -257,6 +261,20 @@ export const useStore = create<State>((set, get) => ({
     void engine.jumpTo(id);
   },
 
+  playFolder(path) {
+    const s = get();
+    const ids = Object.values(s.tracks).filter((t) => inFolder(t, path) && t.status !== 'error' && hasSource(t))
+      .sort((a, b) => COLLATE_FILES.compare(a.fileName, b.fileName)).map((t) => t.id);
+    if (!ids.length) { get().notify(`No playable songs in “${playScopeLabel(path)}”.`, 'error'); return; }
+    usePlayScope.getState().set(path);
+    // the play queue becomes this folder (Auto DJ orders it when it is on); the first song starts now
+    const q = s.settings.autoDj ? replanQueue(ids, ids[0], new Set(), s.tracks, { keyAware: s.settings.keyAware, recent: s.history }) : ids;
+    set({ queue: q, locked: [] });
+    commitQueue();
+    void engine.jumpTo(q[0]);
+    get().notify(`Playing only “${playScopeLabel(path)}”: ${ids.length} song${ids.length === 1 ? '' : 's'}.`);
+  },
+
   async clearLibrary() {
     engine.dispose();
     engineRef.current = null;
@@ -283,6 +301,7 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
+const COLLATE_FILES = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 function clampIdx(i: number, len: number) { return Math.max(0, Math.min(len, i)); }
 
 // ───────────── queue helpers ─────────────
@@ -300,7 +319,8 @@ function maybeRollover() {
   if (s.queue[s.queue.length - 1] !== s.currentId) return;
   // a library with songs that haven't been in this set yet: let Auto DJ pull fresh ones instead of repeating the queue
   const inQ = new Set(s.queue);
-  for (const k in s.tracks) { const t = s.tracks[k]; if (t.rootId && !inQ.has(t.id) && t.status !== 'error' && hasSource(t)) return; }
+  const scope = playScopePath();
+  for (const k in s.tracks) { const t = s.tracks[k]; if (t.rootId && !inQ.has(t.id) && t.status !== 'error' && hasSource(t) && (!scope || inFolder(t, scope))) return; }
   const others = s.queue.filter((x) => x !== s.currentId && s.tracks[x]);
   const playable = others.filter((x) => s.tracks[x].status !== 'error');
   if (!playable.length) return;
@@ -328,7 +348,7 @@ function smartPick() {
   const idx = s.queue.indexOf(cur.id);
   const nextId = s.queue[idx + 1];
   if (nextId && s.locked.includes(nextId)) return;
-  const ranked = rankNext(cur, s.tracks, s.history, skippedFor.get(cur.id));
+  const ranked = rankNext(cur, scopedTracks(s.tracks), s.history, skippedFor.get(cur.id));
   const best = ranked[0];
   if (!best || best.id === nextId) return;
   const nextRank = nextId && s.tracks[nextId] ? scoreCompat(cur, s.tracks[nextId]).rank : -1;
@@ -346,10 +366,11 @@ function libraryFallback(curId: string): TrackRecord | null {
     if (!s.settings.autoDj) return null;
     const cur = s.tracks[curId];
     const recent = new Set(s.history.slice(-30));
+    const scope = playScopePath();
     let pick: TrackRecord | undefined;
     // a damaged analysis must not take the ranking down with it: fall through to a plain pick
     try {
-      const top = cur?.analysis ? rankNext(cur, s.tracks, s.history, skippedFor.get(cur.id))[0] : undefined;
+      const top = cur?.analysis ? rankNext(cur, scopedTracks(s.tracks), s.history, skippedFor.get(cur.id))[0] : undefined;
       if (top && s.tracks[top.id]?.status !== 'error') pick = s.tracks[top.id];
     } catch (e) { console.warn('[afterbeat] ranking failed, using a plain pick', e); }
     // anything readable beats silence: first avoid recently played songs, then (small library) allow repeats
@@ -357,7 +378,7 @@ function libraryFallback(curId: string): TrackRecord | null {
       if (pick) break;
       for (const k in s.tracks) {
         const t = s.tracks[k];
-        if (t.id === curId || t.status === 'error' || (avoidRecent && recent.has(t.id)) || !hasSource(t)) continue;
+        if (t.id === curId || t.status === 'error' || (avoidRecent && recent.has(t.id)) || !hasSource(t) || (scope && !inFolder(t, scope))) continue;
         pick = t; if (t.analysis) break;
       }
     }
@@ -387,7 +408,7 @@ export function anotherNext(): void {
   const ex = skippedFor.get(cur.id) ?? new Set<string>();
   if (nextId) ex.add(nextId);
   skippedFor.set(cur.id, ex);
-  const ranked = rankNext(cur, s.tracks, s.history, ex);
+  const ranked = rankNext(cur, scopedTracks(s.tracks), s.history, ex);
   if (!ranked.length) { s.notify('No other analysed tracks to suggest.'); ex.delete(nextId ?? ''); return; }
   if (nextId && s.locked.includes(nextId)) useStore.setState({ locked: s.locked.filter((x) => x !== nextId) });
   placeNext(ranked[0].id);

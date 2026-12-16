@@ -1,6 +1,7 @@
 import type { Analysis, Personality, TrackRecord } from '../types';
 import { camelotDistance } from './camelot';
 import { exitScore } from './zones';
+import { moveWeights, vary, type Variation } from './dj/moves';
 
 export const MAX_TEMPO_ADJUST = 0.08; // never stretch more than ±8 %
 
@@ -24,6 +25,13 @@ export interface TransitionPlan {
   eq: boolean;
   keyDistance: number | null;
   note: string;
+  /** auto mixes only: which shaped overlap is used ('blend' = staggered-EQ bass swap, 'filter' = filter sweep) */
+  move?: 'blend' | 'filter';
+  /** the overlap is long enough for the shaped curves (cut-in fader, staggered EQ, filter); false = the classic equal-power fade */
+  shaped?: boolean;
+  /** fraction of the tempo gap the outgoing deck takes on during the overlap (0 = none) */
+  meet?: number;
+  vary?: Variation;
 }
 
 export interface PlanInput {
@@ -36,6 +44,9 @@ export interface PlanInput {
   eqMix: boolean;
   keyAware: boolean;
   mode: PlanMode;
+  /** allow the shaped overlaps (filter sweep, staggered EQ, tempo meeting); off keeps the classic fade */
+  moves?: boolean;
+  rng?: () => number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -153,6 +164,20 @@ export function planTransition(inp: PlanInput): TransitionPlan {
     }
   }
 
+  // ── shaped overlap: filter sweep or staggered-EQ blend, and tempo meeting ──
+  let move: 'blend' | 'filter' = 'blend';
+  let moveText = '';
+  if (inp.moves && eq) {
+    const w = moveWeights({
+      beatMatch: beatmatched, grids: gridA && gridB, gap: match ? Math.abs(match.rate - 1) : null, keyDist: keyDistance, clash: 0,
+      energyDelta: A && B ? B.energy - A.energy : 0, vibeEnergy: 0.55, vibeId: 'balanced', style: personality === 'smooth' ? 'smooth' : personality === 'energetic' ? 'quick' : 'standard',
+      fxFree: false, last: null, score: {}, forced: 'auto',
+    });
+    const pf = w.filter / Math.max(1e-6, w.filter + w.blend);
+    if (dur >= 4 && (inp.rng ?? Math.random)() < pf) { move = 'filter'; moveText = 'Filter sweep'; }
+  }
+  const shaped = !!inp.moves && eq && ((move === 'filter' && dur >= 4) || (beatmatched && dur >= 6));
+  const meet = shaped && beatmatched && match && Math.abs(match.rate - 1) > 0.012 ? 0.5 : 0;
   const bars = beatmatched ? Math.round(BEATS[personality] / 4) : 0;
   const parts: string[] = [];
   if (beatmatched) {
@@ -161,6 +186,8 @@ export function planTransition(inp: PlanInput): TransitionPlan {
     parts.push(`${Math.abs(pct) < 0.05 ? 'no tempo change' : `${pct > 0 ? '+' : ''}${pct.toFixed(1)}% tempo`}`);
   } else parts.push(`Crossfade${tempoNote ? ` · ${tempoNote}` : ''}`);
   if (keyNote) parts.push(keyNote);
+  if (moveText) parts.push(moveText);
+  if (meet) parts.push('tempos meet in the middle');
   parts.push(`${dur.toFixed(0)}s${bars ? ` (${Math.round(dur / ((60 / (A!.bpm * rateA)) * 4))} bars)` : ''}`);
 
   return {
@@ -174,6 +201,7 @@ export function planTransition(inp: PlanInput): TransitionPlan {
     eq,
     keyDistance,
     note: parts.join(' · '),
+    move, shaped, meet, vary: vary(inp.rng ?? Math.random),
   };
 }
 

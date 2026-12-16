@@ -7,7 +7,7 @@ import type { Analysis } from '../../types';
 import { computeWaveform, type Waveform } from './waveform';
 import { barBeat, beatLen, beatPos, beatLoop, gridOf, matchRate, phaseDiff, rangeFor, snapToBeat, type Grid } from './grid';
 import { faderCurve, isLive, pickSafeDeck, xfGains, otherDeck, type DeckId, type XfCurve } from './safe';
-import { playSample } from './fx';
+import { drumBridge, playSample, riser } from './fx';
 import { FxSlot, type FxHost } from './effects';
 import { markPlayed } from './plays';
 import { emptyDeck, useDJ, type DeckSnap, type HotCue, type MixerSnap } from './store';
@@ -30,6 +30,8 @@ export class DeckUnit implements FxHost {
   readonly lo: BiquadFilterNode; readonly mid: BiquadFilterNode; readonly hi: BiquadFilterNode;
   readonly hp: BiquadFilterNode; readonly lp: BiquadFilterNode;
   readonly pflGain: GainNode; readonly faderN: GainNode; readonly xfN: GainNode; readonly post: GainNode;
+  /** a gain that only Auto-DJ's transitions touch: the outgoing song dips under each beat of the incoming one (side-chain feel) */
+  readonly duckN: GainNode;
   /** two effect slots inside this deck's own chain, then a transparent limiter so stacked effects cannot clip */
   readonly fxs: FxSlot[]; readonly safe: DynamicsCompressorNode;
   readonly an: AnalyserNode;
@@ -88,7 +90,7 @@ export class DeckUnit implements FxHost {
     this.lo = bq('lowshelf', 250); this.mid = bq('peaking', 1000, 0.8); this.hi = bq('highshelf', 3500);
     this.hp = bq('highpass', 20, 0.7); this.lp = bq('lowpass', 20000, 0.7);
     this.pflGain = c.createGain(); this.pflGain.gain.value = 0;
-    this.faderN = c.createGain(); this.xfN = c.createGain(); this.post = c.createGain();
+    this.faderN = c.createGain(); this.xfN = c.createGain(); this.post = c.createGain(); this.duckN = c.createGain();
     this.an = c.createAnalyser(); this.an.fftSize = 1024;
     this.input.connect(this.trimN); this.trimN.connect(this.lo); this.lo.connect(this.mid); this.mid.connect(this.hi); this.hi.connect(this.hp); this.hp.connect(this.lp);
     this.fxs = [new FxSlot(c, this, 0), new FxSlot(c, this, 1)];
@@ -96,7 +98,7 @@ export class DeckUnit implements FxHost {
     this.safe = c.createDynamicsCompressor(); this.safe.threshold.value = -3; this.safe.knee.value = 0; this.safe.ratio.value = 20; this.safe.attack.value = 0.003; this.safe.release.value = 0.1;
     this.fxs[1].out.connect(this.safe);
     this.safe.connect(this.an); this.safe.connect(this.pflGain); this.pflGain.connect(output.pflInput); // meter and headphone cue hear the effects too
-    this.safe.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.post); this.post.connect(eng.master);
+    this.safe.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.duckN); this.duckN.connect(this.post); this.post.connect(eng.master);
   }
 
   // ───────────── derived ─────────────
@@ -104,6 +106,8 @@ export class DeckUnit implements FxHost {
   get rate() { return (1 + this.pitch) * (1 + this.bend); }
   get dur() { return this.buf?.duration ?? 0; }
   get loaded() { return !!this.buf; }
+  get braking() { return !!this.bfx; }
+  get rolling() { return !!this.roll; }
   get analysis(): Analysis | undefined { return this.trackId ? useStore.getState().tracks[this.trackId]?.analysis : undefined; }
   get grid(): Grid | null { return gridOf(this.analysis); }
   get other(): DeckUnit { return this.eng.decks[otherDeck(this.id)]; }
@@ -113,7 +117,7 @@ export class DeckUnit implements FxHost {
   getPos(): number {
     if (this.bfx) { const f = this.bfx, tau = clamp(this.ctx.currentTime - f.t, 0, f.T); return clamp(f.p0 + f.dir * (f.r0 * tau + ((f.r1 - f.r0) * tau * tau) / (2 * f.T)), 0, this.dur); }
     if (!this.playing) return this.offset;
-    let p = this.offset + (this.ctx.currentTime - this.t0) * this.eff;
+    let p = this.offset + Math.max(0, this.ctx.currentTime - this.t0) * this.eff;
     if (this.loop.on && p >= this.loop.e) { const { s, e } = this.loop; p = s + ((p - s) % (e - s)); }
     return Math.min(p, this.dur);
   }
@@ -194,17 +198,17 @@ export class DeckUnit implements FxHost {
   }
 
   // ───────────── transport ─────────────
-  private startSrc(fadeIn = 0) {
+  private startSrc(fadeIn = 0, when = 0) {
     if (!this.buf) return;
     const s = this.ctx.createBufferSource(), sg = this.ctx.createGain();
     this.cur = this.eff = this.rate; this.slide = 0; this.exCur = 0;
     s.buffer = this.buf; s.playbackRate.value = this.eff;
     if (this.loop.on) { s.loop = true; s.loopStart = this.loop.s; s.loopEnd = this.loop.e; }
-    const now = this.ctx.currentTime;
-    if (fadeIn > 0) { sg.gain.setValueAtTime(0, now); sg.gain.linearRampToValueAtTime(1, now + fadeIn); }
+    const now = this.ctx.currentTime, at = Math.max(now, when);   // `when` > now: a start scheduled on the audio clock, sample-exact
+    if (fadeIn > 0) { sg.gain.setValueAtTime(0, at); sg.gain.linearRampToValueAtTime(1, at + fadeIn); }
     s.connect(sg); sg.connect(this.input);
-    this.t0 = now;
-    s.start(0, clamp(this.offset, 0, Math.max(0, this.dur - 0.01)));
+    this.t0 = at;
+    s.start(at, clamp(this.offset, 0, Math.max(0, this.dur - 0.01)));
     s.onended = () => { try { sg.disconnect(); } catch { /* gone */ } if (this.src === s && this.playing) { this.playing = false; this.src = null; this.srcGain = null; this.offset = this.dur; this.eng.emit(); } };
     this.src = s; this.srcGain = sg;
   }
@@ -222,16 +226,41 @@ export class DeckUnit implements FxHost {
   }
 
   private countedFor: string | null = null;
-  play() {
+  /** Start playing now, or (with `when`, an audio-clock time in the future) exactly then: Auto-DJ lands the new song on the bar line this way. */
+  play(when = 0) {
     if (!this.buf || this.playing) return;
     void this.eng.resume();
     if (this.offset >= this.dur - 0.05) this.offset = this.cue;
-    this.startSrc();
+    const later = when > this.ctx.currentTime + 0.001;
+    this.startSrc(later ? 0.003 : 0, later ? when : 0);
     this.playing = true;
     if (this.trackId && this.countedFor !== this.trackId) { this.countedFor = this.trackId; markPlayed(this.trackId); } // once per load, whoever pressed play
-    if (this.sync) this.alignPhase(true);
+    if (this.sync && !later) this.alignPhase(true);
     this.eng.emit();
   }
+  /**
+   * Silence the song at audio-clock time `when` (a 12 ms fade, no click) but keep the deck's effects running: an echo or reverb tail
+   * then rings on over whatever comes next. The deck still counts as playing until pause().
+   */
+  cutSourceAt(when: number, fade = 0.012) {
+    const s = this.src, g = this.srcGain;
+    if (!s || !g) return;
+    const t = Math.max(this.ctx.currentTime, when);
+    g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(1, t); g.gain.linearRampToValueAtTime(0, t + fade);
+    s.onended = () => { try { g.disconnect(); } catch { /* gone */ } };
+    try { s.stop(t + fade + 0.02); } catch { /* already stopped */ }
+  }
+  /** Call off a scheduled cut that has not happened yet. */
+  uncutSource() {
+    const s = this.src, g = this.srcGain;
+    if (!s || !g) return;
+    const t = this.ctx.currentTime;
+    g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(1, t);
+    try { s.stop(t + 86400); } catch { /* already stopped */ }
+    s.onended = () => { try { g.disconnect(); } catch { /* gone */ } if (this.src === s && this.playing) { this.playing = false; this.src = null; this.srcGain = null; this.offset = this.dur; this.eng.emit(); } };
+  }
+  /** Audio-clock time at which the playhead reaches file position `pos` (at the current tempo). */
+  timeAt(pos: number): number { return this.ctx.currentTime + Math.max(0, pos - this.getPos()) / Math.max(0.05, this.eff); }
   pause() {
     if (!this.playing) return;
     this.offset = this.getPos(); this.bfx = null; this.playing = false; this.killSrc(); this.eng.emit();
@@ -367,7 +396,7 @@ export class DeckUnit implements FxHost {
    * while SYNC follows the other deck) and feeds in the phase slide, so neither a tempo change nor a beat alignment is ever a jump.
    */
   ease(dt: number) {
-    if (!this.playing || !this.src || this.bfx) return;
+    if (!this.playing || !this.src || this.bfx || this.ctx.currentTime < this.t0) return;
     if (this.sync) { // while SYNC is on the beats are held together continuously: a gentle correction of the speed, never a jump
       const g = this.grid, o = this.other, og = o.grid;
       if (g && og && o.playing) { const d = phaseDiff(g, this.getPos(), og, o.getPos()); this.slide = Math.abs(d) < 0.004 ? 0 : -d * beatLen(g); }
@@ -610,6 +639,8 @@ export class DJEngine {
   private lastPublish = 0;
   x = 0.5; curve: XfCurve = 'smooth'; masterVol = 0.8; quant = true;
   private tr: { t0: number; x0: number; x1: number; dur: number; from: DeckUnit } | null = null;
+  /** while Auto-DJ performs a transition it sets both channels' crossfader gains itself (the crossfader knob still travels for show) */
+  private mixG: { A: number; B: number } | null = null;
   private onGesture = () => { void this.resume(); };
 
   /** Build the audio graph (idempotent). Safe to call before any user gesture; sound starts once the context runs. */
@@ -650,7 +681,7 @@ export class DJEngine {
     this.recorder?.stop();
     for (const d of Object.values(this.decks)) {
       d.clear();
-      for (const n of [d.input, d.trimN, d.lo, d.mid, d.hi, d.hp, d.lp, d.pflGain, d.faderN, d.xfN, d.post, d.an, d.safe, ...d.fxs.flatMap((f) => [f.in, f.out])]) { try { n.disconnect(); } catch { /* gone */ } }
+      for (const n of [d.input, d.trimN, d.lo, d.mid, d.hi, d.hp, d.lp, d.pflGain, d.faderN, d.xfN, d.duckN, d.post, d.an, d.safe, ...d.fxs.flatMap((f) => [f.in, f.out])]) { try { n.disconnect(); } catch { /* gone */ } }
     }
     try { output.release(this.clip); this.master.disconnect(); this.limiter.disconnect(); this.clip.disconnect(); this.sampOut.disconnect(); } catch { /* gone */ }
     this.built = false;
@@ -703,7 +734,7 @@ export class DJEngine {
 
   // ───────────── mixer ─────────────
   audible(id: DeckId): number {
-    const g = xfGains(this.x, this.curve)[id];
+    const g = (this.mixG ?? xfGains(this.x, this.curve))[id];
     return faderCurve(this.decks[id].fader) * g * Math.min(1, this.masterVol / 0.4);
   }
   /** Which deck an untargeted load should use, or null if both are live. */
@@ -713,11 +744,13 @@ export class DJEngine {
     return pickSafeDeck(lv('A'), lv('B'), useDJ.getState().lastLoaded);
   }
   applyXf() {
-    const g = xfGains(this.x, this.curve), t = this.ctx.currentTime;
+    const g = this.mixG ?? xfGains(this.x, this.curve), t = this.ctx.currentTime;
     for (const id of ['A', 'B'] as const) this.decks[id].xfN.gain.setTargetAtTime(g[id], t, 0.008);
     for (const id of ['A', 'B'] as const) this.decks[id].faderN.gain.setTargetAtTime(faderCurve(this.decks[id].fader), t, 0.01);
     this.emit();
   }
+  setMixGains(g: { A: number; B: number } | null) { this.ensure(); this.mixG = g; this.applyXf(); }
+  get mixGainsActive() { return !!this.mixG; }
   setCrossfader(x: number, fromUser = true) { this.ensure(); if (fromUser) { this.tr = null; this.onUserCrossfade?.(); } this.x = clamp(x, 0, 1); this.applyXf(); }
   setCurve(c: XfCurve) { this.ensure(); this.curve = c; this.applyXf(); }
   setMaster(v: number) { this.ensure(); this.masterVol = clamp(v, 0, 1.5); this.master.gain.setTargetAtTime(this.masterVol, this.ctx.currentTime, 0.01); this.emit(); }
@@ -747,6 +780,16 @@ export class DJEngine {
   /** Is any effect switched on (for the ALL DRY indicator)? */
   fxActive(): boolean { return this.built && Object.values(this.decks).some((d) => d.fxs.some((f) => f.on)); }
   triggerSample(i: number) { this.ensure(); void this.resume(); playSample(this.ctx, this.sampOut, i); }
+  /** A sampler hit at a set level (used by Auto-DJ for impacts and the odd air-horn). */
+  fireSample(i: number, level: number, at?: number) {
+    this.ensure();
+    const g = this.ctx.createGain(); g.gain.value = clamp(level, 0, 1.5); g.connect(this.sampOut);
+    playSample(this.ctx, g, i, at);
+    setTimeout(() => { try { g.disconnect(); } catch { /* gone */ } }, 4000);
+  }
+  /** Riser ending at audio-clock time `end`, and a drum bridge starting at `t`: both go to the sampler bus, below the master limiter. */
+  fireRiser(end: number, secs: number, level = 0.5) { this.ensure(); riser(this.ctx, this.sampOut, Math.max(this.ctx.currentTime, end - secs), Math.min(secs, end - this.ctx.currentTime), level); }
+  fireBridge(t: number, bpm: number, beats: number, level = 0.6) { this.ensure(); drumBridge(this.ctx, this.sampOut, Math.max(this.ctx.currentTime, t), bpm, beats, level); }
   setSampleVol(v: number) { this.ensure(); this.sampOut.gain.value = clamp(v, 0, 1.5); }
   recordingSeconds(): number { return this.recorder ? (performance.now() - this.recStart) / 1000 : 0; }
   toggleRecording() {

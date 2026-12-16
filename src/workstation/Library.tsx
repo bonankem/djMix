@@ -19,6 +19,7 @@ import { autodj, useAutoDJ } from '../audio/dj/autodj';
 import { usePlays } from '../audio/dj/plays';
 import { BAND_STYLE } from '../components/AllMusic';
 import { HeadphonesIcon } from '../components/Icons';
+import { PlayScopeChip } from '../components/PlayScopeChip';
 
 const ROW_H = 34;
 type SortCol = 'title' | 'bpm' | 'key' | 'genre' | 'time' | 'match' | 'added';
@@ -296,6 +297,8 @@ export function Library() {
                 <span className="text-amber-300">★</span><span className="truncate">{best.title}</span><span className={`rounded-full px-1.5 font-mono text-[11px] font-bold ${BAND_STYLE[bestC.band].bg}`}>{bestC.total}%</span>
               </button>
             )}
+            <PlayScopeChip />
+            {src.startsWith('folder:') && <button type="button" className="ws-btn !h-8 !text-[12px] !border-lime/60 !text-lime" title="Auto-DJ plays only the songs in this folder (and its sub-folders)" onClick={() => void autodj.playFolder(src.slice(7).split(SEP))}>▶ Play this folder</button>}
             <button type="button" className="ws-btn !h-8 !text-[12px]" onClick={async () => { await useStore.getState().importFiles(await pickFiles()); }}>+ Songs</button>
             <button type="button" className="ws-btn !h-8 !text-[12px]" onClick={() => void pickAndScanFolder()}>+ Folder</button>
           </span>

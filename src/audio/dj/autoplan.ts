@@ -5,6 +5,8 @@ import { affinity, lengthBias, playableAsSong, profileOf, vocalClash, type Era, 
 import { rankNext } from '../autopick';
 import { camelotDistance } from '../camelot';
 import { barBeat, beatLen, gridOf, type Grid } from './grid';
+import { exitScore } from '../zones';
+import { chooseMove, isCutMove, leadBeats, tailSeconds, vary, MOVE_LABEL, type MoveChoice, type MoveId, type Variation } from './moves';
 
 /**
  * Auto-DJ decision making as pure functions (no audio, no DOM): which track follows, and how and when the hand-over
@@ -179,6 +181,24 @@ export interface Plan {
   anchor: 'phrase' | 'bar' | 'beat' | 'time';
   /** human description, built only from the numbers above */
   text: string;
+  /** which trick carries the hand-over (blend, filter sweep, echo-out, reverb wash, drop swap, spin-back) and why */
+  move: MoveId; moveWhy: string;
+  /** half / double-time factor applied to the incoming tempo when matching (1, 2 or 0.5) */
+  octave: number;
+  /** cut moves: seconds the outgoing song plays alone before the hand-over, and seconds the echo / reverb / brake tail rings on after it */
+  leadWall: number; tailWall: number;
+  /** beats of drums played at the outgoing tempo between a cut and the new song when the tempos are too far apart to match (0 = none) */
+  bridgeBeats: number;
+  /** the outgoing song's last bars are looped while the blend runs on (file seconds), or null */
+  loopOut: { s: number; e: number } | null;
+  /** fraction of the tempo gap the outgoing deck takes on during the blend (0 = the incoming deck does all of it) */
+  meet: number;
+  /** the two keys clash: the incoming mids are held back and the overlap is kept clean */
+  keyClash: boolean;
+  /** a quiet air-horn on the hand-over (energetic vibes only) */
+  horn: boolean;
+  /** small random differences in swap point and filter depth */
+  vary: Variation;
 }
 
 // ───────────── how long a song plays, and where it comes in ─────────────
@@ -275,25 +295,53 @@ export function resolveStyle(style: StyleId, vibe: Vibe, beatMatch: boolean, tem
   return 'quick';
 }
 
-/** The incoming deck's pitch that makes its tempo equal the outgoing deck's, or null when out of range / no grids. */
-export function matchPitch(out: DeckView, inc: DeckView): number | null {
+/**
+ * The incoming deck's pitch that makes its tempo equal the outgoing deck's, or null when out of range / no grids.
+ * Half- and double-time are tried too (a 70 BPM song under a 140 BPM one): `octave` is the factor applied to the incoming tempo.
+ */
+export function matchPitchOct(out: DeckView, inc: DeckView): { pitch: number; octave: number } | null {
   const ga = gridOf(out.analysis), gb = gridOf(inc.analysis);
   if (!ga || !gb) return null;
-  const p = (ga.bpm * out.rate) / gb.bpm - 1;
-  return Math.abs(p) <= MAX_PITCH + 1e-9 ? p : null;
+  let best: { pitch: number; octave: number } | null = null;
+  for (const octave of [1, 2, 0.5]) {
+    const pitch = (ga.bpm * out.rate) / (gb.bpm * octave) - 1;
+    if (!best || Math.abs(pitch) < Math.abs(best.pitch) - 1e-9) best = { pitch, octave };
+  }
+  return best && Math.abs(best.pitch) <= MAX_PITCH + 1e-9 ? best : null;
 }
+export function matchPitch(out: DeckView, inc: DeckView): number | null { return matchPitchOct(out, inc)?.pitch ?? null; }
 
 export interface PlanOpts {
   /** where the outgoing song came in and how long it should play from there (null = to its end) */
   playing?: { entryPos: number; playLen: number | null };
   /** where the incoming song comes in */
-  entry?: { entryPos: number; entryLabel: string };
+  entry?: { entryPos: number; entryLabel: string; entryKind?: EntryKind };
+  /**
+   * 'auto' lets the planner pick a move from the two songs; a move id forces it (when it is possible); leaving it out is a plain
+   * bass-swap blend, which is what a manual mix and the skip button use.
+   */
+  move?: MoveChoice;
+  /** no effect is on in either deck, so echo / reverb moves may use the effect slots */
+  fxFree?: boolean;
+  last?: MoveId | null;
+  score?: Partial<Record<MoveId, number>>;
+  rng?: () => number;
 }
+
+const outroEnergySteady = (a: Analysis, t0: number, t1: number): boolean => {
+  if (!a.energyCurve?.length) return false;
+  const m = (x: number, y: number) => meanEnergy(a, x, y), mid = (t0 + t1) / 2;
+  const first = m(t0, mid), second = m(mid, t1);
+  return m(t0, t1) >= 0.7 * a.energy && second >= 0.8 * first;
+};
 
 export function planTransition(out: DeckView, inc: DeckView, incCue: number, style: StyleId, vibe: Vibe, now = out.pos, opts: PlanOpts = {}): Plan {
   const A = out.analysis, B = inc.analysis;
   const ga = gridOf(A), gb = gridOf(B);
-  const pitch = matchPitch(out, inc);
+  const rng = opts.rng ?? Math.random;
+  const oct = matchPitchOct(out, inc);
+  const pitch = oct ? oct.pitch : null;
+  const octave = oct ? oct.octave : 1;
   const beatMatch = pitch !== null;
   const end = Math.max(0.5, Math.min(out.dur, A && A.trimEnd > 0 ? A.trimEnd : out.dur));
   const outroSec = A ? Math.max(0, A.trimEnd - A.outroStart) : 0;
@@ -305,31 +353,69 @@ export function planTransition(out: DeckView, inc: DeckView, incCue: number, sty
   if (clash > 0.75 && rs !== 'cut') rs = 'quick'; else if (clash > 0.5 && rs === 'smooth') rs = 'standard';
   const rate = Math.max(0.1, out.rate);
   const floor = now + 1.5 * rate;           // never start sooner than this: time for the last checks
-  let lenFile = rs === 'cut' ? MIX_SECS.cut * rate : beatMatch && ga ? MIX_BEATS[rs] * beatLen(ga) : MIX_SECS[rs] * rate;
-  // the blend should end about when the outgoing track does
+
+  // ── which move ──
+  const keyDist = A && B ? camelotDistance(A.camelot, B.camelot) : null;
+  const pick = chooseMove({
+    beatMatch, grids: !!(ga && gb), gap: pitch === null ? gap : Math.abs(pitch), keyDist, clash,
+    energyDelta: A && B ? B.energy - A.energy : 0, vibeEnergy: vibe.energy, vibeId: vibe.id, style: rs,
+    entryKind: opts.entry?.entryKind, fxFree: opts.fxFree !== false, last: opts.last ?? null, score: opts.score ?? {}, forced: opts.move ?? 'blend',
+  }, rng);
+  const move: MoveId = rs === 'cut' ? 'blend' : pick.move;
+  const cut = isCutMove(move);
+  const variation = vary(rng);
+  const bl = ga ? beatLen(ga) : 0.5;
+
+  // ── geometry ──
+  const lead = cut ? leadBeats(move, rs) * bl : 0;              // outgoing song alone before a cut move hands over (file seconds)
+  let lenFile = cut ? lead : rs === 'cut' ? MIX_SECS.cut * rate : beatMatch && ga ? MIX_BEATS[rs] * bl : MIX_SECS[rs] * rate;
+  if (!cut && move === 'filter' && rs === 'smooth' && beatMatch && ga) lenFile = 32 * bl;
+  const tail = cut ? tailSeconds(move, bl / rate) : 0;
+  // a wide tempo gap: a bar of drums at the outgoing tempo carries the groove across the cut
+  const bridge = cut && (move === 'echo' || move === 'wash') && !beatMatch && !!ga && !!gb && gap !== null && gap > 0.12 ? 4 : 0;
   let latest = end - lenFile - 0.4 * rate;
   let startPos: number, anchor: Plan['anchor'] = 'time';
-  // when the outgoing song should hand over: after its planned play length, not necessarily at its end
   const pl = opts.playing;
-  const target = Math.max(floor, Math.min(latest, pl && pl.playLen !== null ? pl.entryPos + pl.playLen : latest));
-  if (ga && beatMatch) {
+  const wanted = pl && pl.playLen !== null ? pl.entryPos + pl.playLen : end;
+
+  // loop-out: the outro is shorter than the blend, so loop its last bars (only when they are steady, never a fade-out)
+  let loopOut: Plan['loopOut'] = null;
+  let loopStart = Infinity;
+  if (ga && beatMatch && !cut && rs !== 'cut' && A && wanted > latest + 4 * bl) {
+    const bar = 4 * bl, E = ga.downbeat + Math.floor((end - 0.3 * rate - ga.downbeat) / bar) * bar;
+    for (const L of [8, 4]) {
+      const s = E - L * bl;
+      if (s >= floor + 2 * bar && outroEnergySteady(A, s, E)) { loopOut = { s, e: E }; loopStart = s; break; }
+    }
+    if (loopOut) latest = Math.max(latest, loopStart);
+  }
+
+  const target = Math.max(floor, Math.min(latest, wanted));
+  const eMean = (t: number) => (A ? meanEnergy(A, t - 8, t) : 0.5);
+  if (ga && (beatMatch || cut)) {
     const tries: [number, Plan['anchor']][] = [[16, 'phrase'], [4, 'bar'], [1, 'beat']];
     startPos = floor; let found = false;
     for (const [every, name] of tries) {
-      const step = beatLen(ga) * every, k0 = Math.round((target - ga.downbeat) / step);
+      const step = bl * every, k0 = Math.round((target + lead - ga.downbeat) / step);
+      const span = every === 16 ? 2 : 1;
       let best = -1, bs = Infinity;
-      for (const k of [k0 - 1, k0, k0 + 1]) {
-        const t = ga.downbeat + k * step;
+      for (let k = k0 - span; k <= k0 + span; k++) {
+        const t = ga.downbeat + k * step - lead;      // the hand-over lands on the grid line; a cut move starts its lead before it
         if (t < floor || t > latest) continue;
-        // closest to the target, and (for a chosen length) preferably where the music is quietest: a breakdown is a good place to swap
-        const sc = Math.abs(t - target) / step + (pl && pl.playLen !== null && every === 16 && A ? 0.8 * meanEnergy(A, t, t + 8) : 0);
+        let sc = Math.abs(t - target) / step * 0.9;
+        if (every === 16 && A) {
+          if (cut) sc += 0.5 * eMean(t + lead) - exitScore(A, t, Math.max(2, (lead / rate) + 1), rate, B, entryAt).score / 70;
+          else sc -= exitScore(A, t, Math.max(2, lenFile / rate), rate, B, entryAt).score / 40;
+        }
         if (sc < bs) { bs = sc; best = t; }
       }
       if (best >= 0) { startPos = best; anchor = name; found = true; break; }
     }
     if (!found) startPos = floor;
   } else startPos = target;
-  if (startPos + lenFile > end) { // the track is nearly over: blend over whatever is left, never longer than the track
+  const needsLoop = !!loopOut && startPos + lenFile > end - 0.4 * rate;
+  if (!needsLoop) loopOut = null;
+  if (!needsLoop && startPos + lenFile > end) { // the track is nearly over: blend over whatever is left, never longer than the track
     startPos = Math.min(startPos, Math.max(now + 0.25 * rate, end - 2 * rate));
     lenFile = Math.max(0.4 * rate, end - startPos - 0.1 * rate);
     latest = startPos;
@@ -337,12 +423,22 @@ export function planTransition(out: DeckView, inc: DeckView, incCue: number, sty
   let inPos = opts.entry ? opts.entry.entryPos : incCue;
   if (opts.entry) inPos = Math.max(0, Math.min(inPos, inc.dur - 2));
   else if (gb) { const step = beatLen(gb) * 4; inPos = Math.max(0, gb.downbeat + Math.round((incCue - gb.downbeat) / step) * step); if (inPos > inc.dur - 2) inPos = incCue; }
-  const lenWall = lenFile / rate;
-  const bassSwap = beatMatch && rs !== 'cut' && lenWall >= 6;
-  const bb = ga ? barBeat(ga, startPos) : null;
-  const entryLabel = opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start';
+
+  const leadWall = lead / rate, bridgeWall = bridge * (bl / rate);
+  const lenWall = cut ? leadWall + Math.max(tail, bridgeWall + 0.6) : lenFile / rate;
+  const bassSwap = !cut && rs !== 'cut' && (beatMatch || move === 'filter') && lenWall >= (move === 'filter' ? 4 : 6);
+  const meet = !cut && beatMatch && pitch !== null && Math.abs(pitch) > 0.012 && rs !== 'cut' && lenWall >= 4 ? 0.5 : 0;
+  const horn = cut && ['party', 'club', 'hiphop'].includes(vibe.id) && (move === 'dropswap' || move === 'echo') && rng() < 0.18;
+  const bb = ga ? barBeat(ga, startPos + lead) : null;
   const where = bb ? `bar ${bb.bar}${anchor === 'phrase' ? ' (phrase boundary)' : anchor === 'bar' ? ' (bar line)' : ''}` : `${Math.floor(startPos / 60)}:${String(Math.floor(startPos % 60)).padStart(2, '0')}`;
-  const how = rs === 'cut' ? 'hard cut' : `${beatMatch && ga ? `${Math.round(lenFile / beatLen(ga))}-beat` : `${lenWall.toFixed(0)} s`} ${rs} blend`;
-  const text = `${how}${clash > 0.5 ? ' (kept short: vocals overlap)' : ''}${bassSwap ? ' with bass swap' : ''} from ${where}, new song enters at ${entryLabel}${beatMatch ? `, tempo matched (${pitch! >= 0 ? '+' : ''}${(pitch! * 100).toFixed(1)}%)` : ', no beat-match (plain crossfade)'}`;
-  return { style: rs, beatMatch, bassSwap, pitch: pitch ?? 0, startPos, lenFile, lenWall, inPos, entryLabel, anchor, text };
+  const bmText = beatMatch ? `, tempo matched${octave !== 1 ? ' (half/double time)' : ''} (${pitch! >= 0 ? '+' : ''}${(pitch! * 100).toFixed(1)}%${meet ? ', meeting in the middle' : ''})` : ', no beat-match';
+  const label = MOVE_LABEL[move].toLowerCase();
+  const how = rs === 'cut' ? 'hard cut'
+    : cut ? `${label}${bridge ? ' + drum bridge' : ''}`
+      : `${beatMatch && ga ? `${Math.round(lenFile / bl)}-beat` : `${lenWall.toFixed(0)} s`} ${move === 'filter' ? 'filter sweep' : `${rs} blend`}`;
+  const text = `${how}${clash > 0.5 ? ' (kept short: vocals overlap)' : ''}${bassSwap ? ' with bass swap' : ''}${loopOut ? ', looping the outro' : ''} ${cut ? 'handing over' : 'from'} ${where}${pick.why && move !== 'blend' && opts.move !== undefined ? ` (${pick.why})` : ''}, new song enters at ${opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start'}${bmText}`;
+  return {
+    style: rs, beatMatch, bassSwap, pitch: pitch ?? 0, startPos, lenFile, lenWall, inPos, entryLabel: opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start', anchor, text,
+    move, moveWhy: pick.why, octave, leadWall, tailWall: tail, bridgeBeats: bridge, loopOut, meet, keyClash: keyDist !== null && keyDist >= 3, horn, vary: variation,
+  };
 }

@@ -25,8 +25,8 @@ function softClip(): Float32Array<ArrayBuffer> {
 }
 const METAL = [263, 400, 421, 474, 587, 845];
 
-function hat(ctx: AudioContext, out: AudioNode, open: boolean) {
-  const t = ctx.currentTime, dur = open ? 0.38 : 0.07;
+function hat(ctx: AudioContext, out: AudioNode, open: boolean, t: number) {
+  const dur = open ? 0.38 : 0.07;
   const hp = ctx.createBiquadFilter(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
   hp.type = 'highpass'; hp.frequency.value = 7000; bp.type = 'bandpass'; bp.frequency.value = 10000; bp.Q.value = 0.6;
   g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.002); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
@@ -35,9 +35,9 @@ function hat(ctx: AudioContext, out: AudioNode, open: boolean) {
   bp.connect(hp); hp.connect(g); g.connect(out);
 }
 
-/** Fire one sampler hit into `out`. */
-export function playSample(ctx: AudioContext, out: AudioNode, index: number): void {
-  const t = ctx.currentTime;
+/** Fire one sampler hit into `out`, now or (with `at`, an audio-clock time) exactly then. */
+export function playSample(ctx: AudioContext, out: AudioNode, index: number, at?: number): void {
+  const t = Math.max(ctx.currentTime, at ?? 0);
   switch (index) {
     case 0: { // kick: pitch-dropping sine body, soft clip, short click
       const o = ctx.createOscillator(), g = ctx.createGain(), sh = ctx.createWaveShaper(), n = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
@@ -66,8 +66,8 @@ export function playSample(ctx: AudioContext, out: AudioNode, index: number): vo
       s.connect(f); f.connect(g); g.connect(out); s.start(t); s.stop(t + 0.35);
       break;
     }
-    case 3: hat(ctx, out, false); break;
-    case 4: hat(ctx, out, true); break;
+    case 3: hat(ctx, out, false, t); break;
+    case 4: hat(ctx, out, true, t); break;
     case 5: { // crash: bright noise + inharmonic metal, slow decay
       const hp = ctx.createBiquadFilter(), g = ctx.createGain(), n = ctx.createBufferSource();
       hp.type = 'highpass'; hp.frequency.value = 3500; g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.55, t + 0.004); g.gain.setTargetAtTime(0, t + 0.05, 0.5);
@@ -100,4 +100,51 @@ export function playSample(ctx: AudioContext, out: AudioNode, index: number): vo
       n.connect(f); f.connect(g); g.connect(out); o.connect(og); og.connect(out); n.start(t); n.stop(t + 2); o.start(t); o.stop(t + 1.4);
     }
   }
+}
+
+// ───────────── transition sounds (scheduled on the audio clock, so they land exactly on the bar line) ─────────────
+/**
+ * A riser: band-passed noise sweeping up three octaves over `secs`, with a rising tone underneath. It ends exactly at `t + secs`,
+ * where the next song's drop lands.
+ */
+export function riser(ctx: AudioContext, out: AudioNode, t: number, secs: number, level = 0.5): void {
+  const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain(), o = ctx.createOscillator(), og = ctx.createGain();
+  n.buffer = noiseBuf(ctx, secs); n.loop = true;
+  bp.type = 'bandpass'; bp.Q.value = 1.1; bp.frequency.setValueAtTime(350, t); bp.frequency.exponentialRampToValueAtTime(9500, t + secs);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(level, t + secs * 0.96); g.gain.linearRampToValueAtTime(0.0001, t + secs + 0.03);
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(880, t + secs);
+  og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(level * 0.16, t + secs * 0.96); og.gain.linearRampToValueAtTime(0.0001, t + secs + 0.03);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(600, t); lp.frequency.exponentialRampToValueAtTime(6000, t + secs);
+  n.connect(bp); bp.connect(g); g.connect(out); o.connect(lp); lp.connect(og); og.connect(out);
+  n.start(t, Math.random() * 1.5); n.stop(t + secs + 0.06); o.start(t); o.stop(t + secs + 0.06);
+  o.onended = () => { try { n.disconnect(); bp.disconnect(); g.disconnect(); o.disconnect(); lp.disconnect(); og.disconnect(); } catch { /* gone */ } };
+}
+
+/**
+ * A short drum loop at `bpm` for `beats` beats, starting at `t`: kick on every beat, clap on 2 and 4, off-beat hats and, in the last
+ * beat, a rising snare roll. It carries the groove across a cut when the two songs are too far apart in tempo to be matched.
+ */
+export function drumBridge(ctx: AudioContext, out: AudioNode, t: number, bpm: number, beats: number, level = 0.6): void {
+  const bs = 60 / Math.max(40, Math.min(220, bpm));
+  const bus = ctx.createGain(); bus.gain.value = level; bus.connect(out);
+  const kick = (at: number) => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), sh = ctx.createWaveShaper();
+    o.type = 'sine'; o.frequency.setValueAtTime(160, at); o.frequency.exponentialRampToValueAtTime(50, at + 0.06); o.frequency.exponentialRampToValueAtTime(42, at + 0.35);
+    g.gain.setValueAtTime(1, at); g.gain.setTargetAtTime(0, at + 0.04, 0.09); sh.curve = softClip();
+    o.connect(g); g.connect(sh); sh.connect(bus); o.start(at); o.stop(at + 0.5);
+  };
+  const burst = (at: number, f: number, q: number, dur: number, vol: number, type: BiquadFilterType = 'bandpass') => {
+    const s = ctx.createBufferSource(), fl = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = noiseBuf(ctx, dur); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+    g.gain.setValueAtTime(vol, at); g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+    s.connect(fl); fl.connect(g); g.connect(bus); s.start(at, Math.random() * 1.5); s.stop(at + dur + 0.02);
+  };
+  for (let i = 0; i < beats; i++) {
+    const at = t + i * bs, last = i === beats - 1;
+    if (!last) kick(at);
+    if (i % 2 === 1 && !last) burst(at, 1500, 0.9, 0.18, 0.7);                   // clap on 2 and 4
+    burst(at + bs * 0.5, 7500, 0.5, 0.05, 0.35, 'highpass');                      // off-beat hat
+    if (last) for (let k = 0; k < 4; k++) burst(at + (k * bs) / 4, 1900, 0.8, 0.09, 0.35 + 0.18 * k); // snare roll into the next song
+  }
+  setTimeout(() => { try { bus.disconnect(); } catch { /* gone */ } }, (t - ctx.currentTime + beats * bs + 1) * 1000);
 }

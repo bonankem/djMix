@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store/useStore';
 import { autodj, useAutoDJ, type Stage } from '../audio/dj/autodj';
 import { LENGTHS, VIBES, vibeOf, type LengthId, type StyleId, type VibeId } from '../audio/dj/autoplan';
+import { MOVES, MOVE_LABEL, type MoveChoice } from '../audio/dj/moves';
 import { DECK_COLOR } from '../audio/dj/engine';
 import { usePlays } from '../audio/dj/plays';
 import { useDJ } from '../audio/dj/store';
 import { Btn, mmss, useFrame } from './controls';
+import { PlayScopeChip } from '../components/PlayScopeChip';
 
 const STAGE_LABEL: Record<Stage, string> = {
   off: 'OFF', starting: 'STARTING', selecting: 'SELECTING', loading: 'LOADING', preparing: 'PREPARING', ready: 'READY', waiting: 'WAITING',
@@ -22,13 +24,13 @@ const name = (id: string | null) => {
 function Live() {
   const txt = useRef<HTMLSpanElement>(null), bar = useRef<HTMLDivElement>(null), wrap = useRef<HTMLDivElement>(null);
   useFrame(() => {
-    const m = autodj.mixProgress(), c = autodj.countdown();
-    if (txt.current) txt.current.textContent = m !== null ? `${Math.round(m * 100)}% mixed` : c ? (c.secs > 0.05 ? `in ${mmss(c.secs, false)}` : 'now') : '';
+    const m = autodj.mixProgress(), c = autodj.countdown(), mv = autodj.mixMove();
+    if (txt.current) txt.current.textContent = m !== null ? `${mv ? `${MOVE_LABEL[mv]} · ` : ''}${Math.round(m * 100)}%` : c ? (c.secs > 0.05 ? `in ${mmss(c.secs, false)}` : 'now') : '';
     if (bar.current) bar.current.style.width = `${(m ?? 0) * 100}%`;
     if (wrap.current) wrap.current.style.opacity = m !== null ? '1' : '0.25';
   });
   return (
-    <div className="flex w-[150px] shrink-0 flex-col gap-0.5" aria-live="off" title="Time until the transition starts, or how far through it is">
+    <div className="flex w-[190px] shrink-0 flex-col gap-0.5" aria-live="off" title="Time until the transition starts, or how far through it is">
       <span ref={txt} className="text-right font-mono text-[12.5px] tabular-nums text-white/85" />
       <div ref={wrap} className="h-1 overflow-hidden rounded bg-white/10"><div ref={bar} className="h-full bg-lime" /></div>
     </div>
@@ -90,12 +92,20 @@ export function AutoDjPanel() {
             </span>
             <Live />
             {s.paused ? <Btn className="!h-8 !px-3" color="#b6ff3b" onClick={() => autodj.resume()} title="Let Auto-DJ carry on deciding">▶ RESUME</Btn> : <Btn className="!h-8 !px-3" onClick={() => autodj.pause()} title="Hold: nothing new is loaded or mixed. A transition already under way finishes first.">❚❚ PAUSE</Btn>}
+            {s.lastMix && (
+              <span className="flex items-center gap-1 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11.5px]" title="The last transition. Thumbs up or down make that kind of move more or less likely next time.">
+                <span className="text-white/70">{MOVE_LABEL[s.lastMix.move]}</span>
+                <button type="button" aria-label={`Like the ${MOVE_LABEL[s.lastMix.move]} transition`} aria-pressed={s.lastMix.rated === 1} onClick={() => autodj.rateLast(1)} className={`rounded px-1 ${s.lastMix.rated === 1 ? 'bg-lime text-ink-950' : 'hover:bg-white/10'}`}>▲</button>
+                <button type="button" aria-label={`Dislike the ${MOVE_LABEL[s.lastMix.move]} transition`} aria-pressed={s.lastMix.rated === -1} onClick={() => autodj.rateLast(-1)} className={`rounded px-1 ${s.lastMix.rated === -1 ? 'bg-red-500 text-white' : 'hover:bg-white/10'}`}>▼</button>
+              </span>
+            )}
             <Btn className="!h-8 !px-3" onClick={() => autodj.skipCurrent()} title="Move on now: mixes into the next song at the next bar">SKIP TRACK ▶▶</Btn>
           </>
         ) : (
           <span className="min-w-[200px] flex-1 truncate text-[12.5px] text-white/60">Manual mode. Auto-DJ will take over the playing deck, choose and load the next songs, and mix them in at musical boundaries.</span>
         )}
 
+        <PlayScopeChip />
         <select aria-label="Auto-DJ vibe" value={s.vibe} onChange={(e) => autodj.setVibe(e.target.value as VibeId)} title={vibe.blurb}
           className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {VIBES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
@@ -107,6 +117,10 @@ export function AutoDjPanel() {
         </label>}
         {!easy && <select aria-label="Song length" value={s.length} onChange={(e) => autodj.setLength(e.target.value as LengthId)} title="How long each song plays before the hand-over. Flexible varies it by vibe and energy; songs also come in at different points, not always the start." className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {LENGTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>}
+        {!easy && <select aria-label="Transition move" value={s.move} onChange={(e) => autodj.setMove(e.target.value as MoveChoice)} title="The trick used to get from one song to the next. Auto picks one for each pair from tempo, key, vocals and energy." className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
+          <option value="auto">Move: auto</option>
+          {MOVES.map((m) => <option key={m.id} value={m.id} title={m.blurb}>{m.label}</option>)}
         </select>}
         {!easy && <select aria-label="Transition style" value={s.style} onChange={(e) => autodj.setStyle(e.target.value as StyleId)} className="h-8 rounded-md border border-white/15 bg-[#161b22] px-2 text-[12.5px]">
           {STYLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}

@@ -48,7 +48,7 @@ function EasyFx({ id }: { id: DeckId }) {
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="w-9 text-[12px] font-bold tracking-wider" style={{ color }}>FX {id}</span>
         {EASY_FX.map(([t, label, hint]) => {
-          const on = slot.on && slot.type === t;
+          const on = !!slot && slot.on && slot.type === t;
           return (
             <Btn key={t} className="!h-10 flex-1 !px-1 !text-[12px]" pressed={on} color={color} title={hint}
               onClick={() => { const sl = unit.fxs[0]; if (on) { sl.toggle(false); return; } sl.on = false; sl.select(t); sl.toggle(true); }}>{label}</Btn>

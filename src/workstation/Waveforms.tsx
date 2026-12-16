@@ -6,6 +6,7 @@ import { beatLen, marksBetween, phaseDiff } from '../audio/dj/grid';
 import { handleDeckDrop } from '../audio/dj/actions';
 import type { DeckId } from '../audio/dj/safe';
 import { Btn, useFrame } from './controls';
+import { autodj } from '../audio/dj/autodj';
 
 const GAP = 18; // px: shared time ruler between the two lanes
 export const ZOOM_MIN = 2, ZOOM_MAX = 120;
@@ -16,7 +17,8 @@ function rgb(hex: string, a: number): string {
 }
 
 /** Draw one deck's lane. Time is "wall" time: a track playing 4% fast is drawn 4% compressed, so synced decks line up. */
-function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: number, W: number, zoom: number) {
+type Win = NonNullable<ReturnType<typeof autodj.window>>;
+function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: number, W: number, zoom: number, win: Win | null = null) {
   const color = DECK_COLOR[d.id];
   g.fillStyle = '#090c10'; g.fillRect(0, y0, W, h);
   if (!d.loaded || !d.wave) {
@@ -90,6 +92,23 @@ function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: numbe
     }
   }
 
+  // Auto-DJ's hand-over: the stretch where the move plays on the outgoing deck (with the tail after a cut), and where the new song comes in
+  if (win && win.out === d.id) {
+    const xs = X(win.s), xe = X(win.e);
+    if (xe > -50 && xs < W + 50) {
+      g.fillStyle = win.live ? 'rgba(255,92,92,.22)' : 'rgba(255,166,41,.16)'; g.fillRect(xs, y0, xe - xs, h);
+      if (win.cut !== null) { const xc = X(win.cut); g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(xc, y0, xe - xc, h); g.fillStyle = '#fff'; g.fillRect(xc - 1, y0, 2, h); }
+      g.fillStyle = win.live ? '#ff5c5c' : '#ffa629'; g.fillRect(xs - 1, y0, 2, h);
+      g.font = '700 10px Inter, system-ui, sans-serif'; g.textBaseline = 'middle';
+      g.fillStyle = win.live ? '#ff8c8c' : '#ffc36b'; g.fillText(`${win.live ? '● ' : ''}${win.label}`, Math.max(xs + 4, 4), y0 + h - 8);
+    }
+    if (win.loop) { const a = X(win.loop.s), b = X(win.loop.e); if (b > -50 && a < W + 50) { g.fillStyle = 'rgba(61,220,132,.16)'; g.fillRect(a, y0, b - a, h); g.fillStyle = '#3ddc84'; g.fillText('LOOP-OUT', Math.max(a + 4, 4), y0 + 22); } }
+  }
+  if (win && win.inc === d.id) {
+    const xi = X(win.inPos);
+    if (xi > -50 && xi < W + 50) { g.fillStyle = win.live ? '#ff5c5c' : '#ffa629'; g.fillRect(xi - 1, y0, 2, h); g.font = '700 10px Inter, system-ui, sans-serif'; g.textBaseline = 'middle'; g.fillText('IN', xi + 4, y0 + h - 8); }
+  }
+
   // markers
   const flag = (t: number, c: string, label: string, line = 0.85) => {
     const x = X(t);
@@ -145,7 +164,8 @@ export function Waveforms() {
     const dpr = window.devicePixelRatio || 1;
     // paused and nothing edited since the last frame: keep the picture, skip the redraw
     const dk = (d: DeckUnit) => `${d.loaded}|${d.getPos().toFixed(3)}|${d.rate}|${d.cue}|${d.loop.on}|${d.loop.s}|${d.loop.e}|${d.hot.length}|${d.mem.length}|${d.grid?.downbeat}|${d.grid?.bpm}`;
-    const sig = `${W}|${H}|${dpr}|${zoomRef.current}|${dk(dj.decks.A)}|${dk(dj.decks.B)}|${dj.decks.A.hot.map((h) => h?.t ?? '').join()}|${dj.decks.B.hot.map((h) => h?.t ?? '').join()}`;
+    const win = autodj.window();
+    const sig = `${win ? `${win.label}|${win.s}|${win.e}|${win.live}|${win.inPos}` : ''}|${W}|${H}|${dpr}|${zoomRef.current}|${dk(dj.decks.A)}|${dk(dj.decks.B)}|${dj.decks.A.hot.map((h) => h?.t ?? '').join()}|${dj.decks.B.hot.map((h) => h?.t ?? '').join()}`;
     if (sig === lastSig.current) return;
     lastSig.current = sig;
     if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
@@ -154,8 +174,8 @@ export function Waveforms() {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const laneH = Math.floor((H - GAP) / 2);
     const z = zoomRef.current;
-    g.save(); g.beginPath(); g.rect(0, 0, W, laneH); g.clip(); drawLane(g, dj.decks.A, 0, laneH, W, z); g.restore();
-    g.save(); g.beginPath(); g.rect(0, laneH + GAP, W, laneH); g.clip(); drawLane(g, dj.decks.B, laneH + GAP, laneH, W, z); g.restore();
+    g.save(); g.beginPath(); g.rect(0, 0, W, laneH); g.clip(); drawLane(g, dj.decks.A, 0, laneH, W, z, win); g.restore();
+    g.save(); g.beginPath(); g.rect(0, laneH + GAP, W, laneH); g.clip(); drawLane(g, dj.decks.B, laneH + GAP, laneH, W, z, win); g.restore();
     drawRuler(g, laneH, W, z);
     g.fillStyle = '#fff'; g.fillRect(W / 2 - 1, 0, 2, H);
     g.beginPath(); g.moveTo(W / 2 - 6, 0); g.lineTo(W / 2 + 6, 0); g.lineTo(W / 2, 7); g.closePath(); g.fill();
