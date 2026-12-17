@@ -328,6 +328,32 @@ export interface PlanOpts {
   rng?: () => number;
 }
 
+/**
+ * How a human brings in a song that has an intro: the blend lasts as long as that intro, so the old song is gone and the new
+ * one's body (drop, first verse) lands on the same phrase line. Returns the blend length in beats (8, 16 or 32), or null when the
+ * incoming song gives no such hint (it enters mid-song, has no measurable intro, or the intro is not a phrase-sized length).
+ */
+export function introBlendBeats(B: Analysis | undefined, gb: Grid | null, inPos: number, cap: number): number | null {
+  if (!B || !gb) return null;
+  const bl = beatLen(gb);
+  if (inPos > B.trimStart + 8 * bl) return null;            // it comes in past its own intro
+  const beats = (B.introEnd - inPos) / bl;
+  if (!(beats >= 6 && beats <= 44)) return null;
+  const pick = beats >= 24 ? 32 : beats >= 12 ? 16 : 8;
+  return Math.min(cap, pick);
+}
+
+/** The outgoing song settles after this point (energy or bass falls away): leaving here feels natural, leaving into a rise does not. */
+export function settlesAfter(A: Analysis, t: number): number {
+  const c = A.energyCurve, b = A.bassCurve;
+  if (!c?.length) return 0;
+  const m = (x: number[], t0: number, t1: number) => { const i0 = Math.max(0, Math.floor(t0 / CURVE_STEP)), i1 = Math.min(x.length, Math.ceil(t1 / CURVE_STEP)); if (i1 <= i0) return 0; let q = 0; for (let i = i0; i < i1; i++) q += x[i]; return q / (i1 - i0); };
+  const before = m(c, t - 8, t), after = m(c, t, t + 8);
+  let v = before > 0 ? clamp((before - after) / before, -1, 1) : 0;
+  if (b?.length) { const bb = m(b, t - 8, t), ba = m(b, t, t + 8); if (bb > 0) v = 0.6 * v + 0.4 * clamp((bb - ba) / bb, -1, 1); }
+  return v;   // > 0 falls away after t, < 0 builds
+}
+
 const outroEnergySteady = (a: Analysis, t0: number, t1: number): boolean => {
   if (!a.energyCurve?.length) return false;
   const m = (x: number, y: number) => meanEnergy(a, x, y), mid = (t0 + t1) / 2;
@@ -370,6 +396,12 @@ export function planTransition(out: DeckView, inc: DeckView, incCue: number, sty
   const lead = cut ? leadBeats(move, rs) * bl : 0;              // outgoing song alone before a cut move hands over (file seconds)
   let lenFile = cut ? lead : rs === 'cut' ? MIX_SECS.cut * rate : beatMatch && ga ? MIX_BEATS[rs] * bl : MIX_SECS[rs] * rate;
   if (!cut && move === 'filter' && rs === 'smooth' && beatMatch && ga) lenFile = 32 * bl;
+  // a song with an intro is brought in over that intro, so its first phrase proper arrives as the old song leaves
+  let introMatched = false;
+  if (!cut && move === 'blend' && rs !== 'cut' && beatMatch && ga && clash <= 0.5) {
+    const ib = introBlendBeats(B, gb, opts.entry ? opts.entry.entryPos : incCue, MIX_BEATS[rs]);   // the style stays the ceiling: an intro can shorten a blend, never stretch it
+    if (ib !== null) { lenFile = ib * bl; introMatched = true; }
+  }
   const tail = cut ? tailSeconds(move, bl / rate) : 0;
   // a wide tempo gap: a bar of drums at the outgoing tempo carries the groove across the cut
   const bridge = cut && (move === 'echo' || move === 'wash') && !beatMatch && !!ga && !!gb && gap !== null && gap > 0.12 ? 4 : 0;
@@ -405,7 +437,7 @@ export function planTransition(out: DeckView, inc: DeckView, incCue: number, sty
         let sc = Math.abs(t - target) / step * 0.9;
         if (every === 16 && A) {
           if (cut) sc += 0.5 * eMean(t + lead) - exitScore(A, t, Math.max(2, (lead / rate) + 1), rate, B, entryAt).score / 70;
-          else sc -= exitScore(A, t, Math.max(2, lenFile / rate), rate, B, entryAt).score / 40;
+          else sc -= exitScore(A, t, Math.max(2, lenFile / rate), rate, B, entryAt).score / 40 + 0.3 * settlesAfter(A, t + lenFile);
         }
         if (sc < bs) { bs = sc; best = t; }
       }
@@ -436,7 +468,7 @@ export function planTransition(out: DeckView, inc: DeckView, incCue: number, sty
   const how = rs === 'cut' ? 'hard cut'
     : cut ? `${label}${bridge ? ' + drum bridge' : ''}`
       : `${beatMatch && ga ? `${Math.round(lenFile / bl)}-beat` : `${lenWall.toFixed(0)} s`} ${move === 'filter' ? 'filter sweep' : `${rs} blend`}`;
-  const text = `${how}${clash > 0.5 ? ' (kept short: vocals overlap)' : ''}${bassSwap ? ' with bass swap' : ''}${loopOut ? ', looping the outro' : ''} ${cut ? 'handing over' : 'from'} ${where}${pick.why && move !== 'blend' && opts.move !== undefined ? ` (${pick.why})` : ''}, new song enters at ${opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start'}${bmText}`;
+  const text = `${how}${clash > 0.5 ? ' (kept short: vocals overlap)' : ''}${introMatched ? ' timed to the new song\'s intro' : ''}${bassSwap ? ' with bass swap' : ''}${loopOut ? ', looping the outro' : ''} ${cut ? 'handing over' : 'from'} ${where}${pick.why && move !== 'blend' && opts.move !== undefined ? ` (${pick.why})` : ''}, new song enters at ${opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start'}${bmText}`;
   return {
     style: rs, beatMatch, bassSwap, pitch: pitch ?? 0, startPos, lenFile, lenWall, inPos, entryLabel: opts.entry ? `${fmt(inPos)} (${opts.entry.entryLabel})` : 'the start', anchor, text,
     move, moveWhy: pick.why, octave, leadWall, tailWall: tail, bridgeBeats: bridge, loopOut, meet, keyClash: keyDist !== null && keyDist >= 3, horn, vary: variation,

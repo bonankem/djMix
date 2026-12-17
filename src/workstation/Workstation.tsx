@@ -14,6 +14,9 @@ import { Mixer } from './Mixer';
 import { FxPanel } from './FxPanel';
 import { PerformanceStrip } from './PerformanceStrip';
 import { Waveforms } from './Waveforms';
+import { EntranceControl } from './Entrance';
+import { Sfx } from './Sfx';
+import { RequestControl } from './Requests';
 
 const typing = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.('input:not([type=range]), textarea, select, [contenteditable="true"]');
 
@@ -135,7 +138,12 @@ export function Workstation() {
           <button type="button" aria-pressed={!easy} onClick={() => setUi({ easy: false })} className={`rounded-r-md border px-3 py-1 text-[12px] font-bold ${!easy ? 'border-transparent bg-white text-ink-950' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Every control: hot cues, loops, EQ, two effects per deck, drum machine">PRO</button>
         </div>
         <span className="truncate text-[12px] text-white/55">{easy ? 'Easy mode: load a song on each deck, press PLAY, then slide the crossfader or press AUTO MIX.' : 'Pro mode: all controls shown.'}</span>
+        <div className="ml-auto flex items-center gap-2">
+          <Guard name="song requests" inline><RequestControl /></Guard>
+          <Guard name="entrance song" inline><EntranceControl /></Guard>
+        </div>
       </div>
+      <Guard name="sound effects"><Sfx /></Guard>
       <Guard name="waveforms"><Waveforms /></Guard>
       <Guard name="Auto-DJ"><AutoDjPanel /></Guard>
       <div className="grid gap-2 p-2 min-[1240px]:grid-cols-[minmax(0,1fr)_minmax(340px,410px)_minmax(0,1fr)]">

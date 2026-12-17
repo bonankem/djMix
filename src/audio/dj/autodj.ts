@@ -309,6 +309,7 @@ class AutoDJ {
   private tick() {
     const s = st();
     if (!s.on) return;
+    if (dj.holdAuto) return;   // a song request has the room (decks paused on purpose)
     try {
       this.runGlide();
       if (this.mix) { this.stepMix(); return; }

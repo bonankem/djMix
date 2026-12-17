@@ -98,7 +98,7 @@ export class DeckUnit implements FxHost {
     this.safe = c.createDynamicsCompressor(); this.safe.threshold.value = -3; this.safe.knee.value = 0; this.safe.ratio.value = 20; this.safe.attack.value = 0.003; this.safe.release.value = 0.1;
     this.fxs[1].out.connect(this.safe);
     this.safe.connect(this.an); this.safe.connect(this.pflGain); this.pflGain.connect(output.pflInput); // meter and headphone cue hear the effects too
-    this.safe.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.duckN); this.duckN.connect(this.post); this.post.connect(eng.master);
+    this.safe.connect(this.faderN); this.faderN.connect(this.xfN); this.xfN.connect(this.duckN); this.duckN.connect(this.post); this.post.connect(eng.deckBus);
   }
 
   // ───────────── derived ─────────────
@@ -618,6 +618,12 @@ export class DeckUnit implements FxHost {
 export class DJEngine {
   ctx!: AudioContext;
   master!: GainNode;
+  /** both decks pass through here on the way to the master: the entrance song pulls it down so the decks keep playing, silently */
+  deckBus!: GainNode;
+  /** the DJ's own sound-effect buttons (air horn, rewind…) play into this, straight to the master: they stay audible over the entrance song */
+  sfxOut!: GainNode;
+  /** the song-request player has the room: Auto-DJ stands still until it is released */
+  holdAuto = false;
   limiter!: DynamicsCompressorNode;
   /** last stage: a soft clipper that keeps the main output under full scale even when a limiter overshoots */
   clip!: WaveShaperNode;
@@ -660,6 +666,8 @@ export class DJEngine {
     const sp = ctx.createChannelSplitter(2); this.anL = ctx.createAnalyser(); this.anR = ctx.createAnalyser(); this.anL.fftSize = this.anR.fftSize = 1024;
     this.clip.connect(sp); sp.connect(this.anL, 0); sp.connect(this.anR, 1);
     this.sampOut = ctx.createGain(); this.sampOut.gain.value = 0.7; this.sampOut.connect(this.master);
+    this.deckBus = ctx.createGain(); this.deckBus.connect(this.master);
+    this.sfxOut = ctx.createGain(); this.sfxOut.connect(this.master);
     this.decks = { A: new DeckUnit(this, 'A'), B: new DeckUnit(this, 'B') };
     this.built = true;
     this.applyXf();
@@ -683,7 +691,7 @@ export class DJEngine {
       d.clear();
       for (const n of [d.input, d.trimN, d.lo, d.mid, d.hi, d.hp, d.lp, d.pflGain, d.faderN, d.xfN, d.duckN, d.post, d.an, d.safe, ...d.fxs.flatMap((f) => [f.in, f.out])]) { try { n.disconnect(); } catch { /* gone */ } }
     }
-    try { output.release(this.clip); this.master.disconnect(); this.limiter.disconnect(); this.clip.disconnect(); this.sampOut.disconnect(); } catch { /* gone */ }
+    try { output.release(this.clip); this.master.disconnect(); this.limiter.disconnect(); this.clip.disconnect(); this.sampOut.disconnect(); this.deckBus.disconnect(); this.sfxOut.disconnect(); } catch { /* gone */ }
     this.built = false;
     useDJ.setState({ ready: false, A: emptyDeck('A'), B: emptyDeck('B') });
   }
