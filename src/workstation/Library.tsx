@@ -3,7 +3,7 @@ import { previewTrack, useStore } from '../store/useStore';
 import { useLibrary } from '../store/useLibrary';
 import { useOutput } from '../audio/output';
 import { referenceId } from '../store/useView';
-import { scoreLibrary, type Compat } from '../audio/compat';
+import { scoreLibraryAsync, type Compat, type LibraryScores } from '../audio/compat';
 import { genreOf, type TrackRecord } from '../types';
 import { fmtTime } from '../lib/format';
 import { folderParts, groupBy } from '../lib/library';
@@ -141,7 +141,14 @@ export function Library() {
   // reference = what the audience hears now; the MATCH column scores every song against it
   const refId = useDJ((s) => referenceId('decks', { ready: true, x: s.mixer.x, A: { id: s.A.trackId, playing: s.A.playing, loaded: s.A.phase === 'ready', name: '' }, B: { id: s.B.trackId, playing: s.B.playing, loaded: s.B.phase === 'ready', name: '' } }, null));
   const ref = refId ? tracks[refId] : undefined;
-  const lib = useMemo(() => (ref ? scoreLibrary(ref, defAll) : null), [ref, defAll]);
+  // scored in the background in short slices: pressing play must not freeze the screen while the whole library is compared with the new song
+  const [lib, setLib] = useState<LibraryScores | null>(null);
+  useEffect(() => {
+    if (!ref) { setLib(null); return; }
+    let stale = false;
+    const h = setTimeout(() => { void scoreLibraryAsync(ref, defAll, () => stale).then((r) => { if (r && !stale) setLib(r); }); }, 120);
+    return () => { stale = true; clearTimeout(h); };
+  }, [ref, defAll]);
 
   const src = ui.libSource;
   const folders = useMemo(() => {
@@ -243,7 +250,7 @@ export function Library() {
   const field = 'h-8 rounded-md bg-black/40 px-2 text-[12.5px] text-white ring-1 ring-white/10 placeholder:text-white/45 focus:outline-none focus:ring-white/40';
   const seg = (t: LoadTarget, label: string, dot?: DeckId) => (
     <button key={t} type="button" aria-pressed={target === t} onClick={() => setUi({ loadTarget: t })}
-      className={`flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-bold transition-colors first:rounded-l-md last:rounded-r-md ${target === t ? 'bg-white text-black' : 'bg-[#1a1f26] text-white/80 hover:bg-[#252c35]'}`}
+      className={`flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-bold transition-colors first:rounded-l-md last:rounded-r-md ${target === t ? 'bg-white text-ink-950' : 'bg-[#1a1f26] text-white/80 hover:bg-[#252c35]'}`}
       title={t === 'auto' ? 'Load into whichever deck is not live' : `Always load into Deck ${t}`}>
       {dot && <span className={`h-2 w-2 rounded-full ${(dot === 'A' ? A : B).live ? 'bg-red-500' : 'bg-emerald-400'}`} aria-hidden="true" />}{label}
     </button>

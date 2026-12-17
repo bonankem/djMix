@@ -2,12 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { color-scheme: dark; --lime: #b6ff3b; }
+:root {
+  color-scheme: dark;
+  --fg: 255 255 255; --lime-rgb: 182 255 59; --lime-dim-rgb: 143 209 31; --lime: #b6ff3b;
+  --ink-950: 7 8 10; --ink-900: 11 13 16; --ink-800: 17 20 24; --ink-700: 24 28 33; --ink-600: 34 40 48; --ink-500: 46 54 64;
+  --page: #07080a; --scroll: #2e3640; --scroll-thumb: #2a313a;
+}
+html.light {
+  color-scheme: light;
+  --fg: 17 24 33; --lime-rgb: 84 150 0; --lime-dim-rgb: 63 120 0; --lime: #549600;
+  --ink-950: 248 247 244; --ink-900: 242 241 237; --ink-800: 234 233 228; --ink-700: 224 223 217; --ink-600: 208 207 200; --ink-500: 190 189 182;
+  --page: #f8f7f5; --scroll: #c4c3bc; --scroll-thumb: #c4c3bc;
+}
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  background: #07080a;
-  color: #eef1f4;
+  background: var(--page);
+  color: rgb(var(--fg) / 0.93);
   font-family: Inter, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
@@ -18,12 +29,12 @@ body::before {
   background:
     radial-gradient(900px 520px at 12% -8%, rgba(182,255,59,0.085), transparent 60%),
     radial-gradient(700px 520px at 95% 8%, rgba(70,120,255,0.07), transparent 60%),
-    linear-gradient(180deg, #0b0d10 0%, #07080a 60%);
+    linear-gradient(180deg, rgb(var(--ink-900)) 0%, var(--page) 60%);
 }
 ::selection { background: rgba(182,255,59,0.3); }
-* { scrollbar-width: thin; scrollbar-color: #2e3640 transparent; }
+* { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
 *::-webkit-scrollbar { width: 8px; height: 8px; }
-*::-webkit-scrollbar-thumb { background: #2a313a; border-radius: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 8px; }
 
 button { -webkit-tap-highlight-color: transparent; }
 :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; border-radius: 6px; }
@@ -34,16 +45,16 @@ input[type='range'].ab-range {
 }
 input[type='range'].ab-range::-webkit-slider-runnable-track {
   height: 4px; border-radius: 4px;
-  background: linear-gradient(90deg, var(--lime) var(--fill, 50%), rgba(255,255,255,0.14) var(--fill, 50%));
+  background: linear-gradient(90deg, var(--lime) var(--fill, 50%), rgb(var(--fg) / 0.14) var(--fill, 50%));
 }
-input[type='range'].ab-range::-moz-range-track { height: 4px; border-radius: 4px; background: rgba(255,255,255,0.14); }
+input[type='range'].ab-range::-moz-range-track { height: 4px; border-radius: 4px; background: rgb(var(--fg) / 0.14); }
 input[type='range'].ab-range::-moz-range-progress { height: 4px; border-radius: 4px; background: var(--lime); }
 input[type='range'].ab-range::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; margin-top: -5px;
+  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: rgb(var(--fg)); margin-top: -5px;
   box-shadow: 0 0 0 4px rgba(182,255,59,0.0); transition: box-shadow .15s;
 }
 input[type='range'].ab-range:hover::-webkit-slider-thumb { box-shadow: 0 0 0 5px rgba(182,255,59,0.18); }
-input[type='range'].ab-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; }
+input[type='range'].ab-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: rgb(var(--fg)); }
 
 /* playing bars */
 @keyframes ab-eq { 0%, 100% { transform: scaleY(0.25); } 50% { transform: scaleY(1); } }
@@ -75,8 +86,11 @@ input[type='range'].ab-range::-moz-range-thumb { width: 14px; height: 14px; bord
   .ws-app { background: #0b0e12; }
 }
 
-/* ───────── light theme ─────────
-   The whole interface is drawn in one dark palette, so the light theme flips lightness (and turns the hues back):
-   dark surfaces become paper, white text becomes ink, and pictures / video are flipped a second time to keep their own colours. */
-html.light { filter: invert(1) hue-rotate(180deg); }
-html.light img, html.light video, html.light [data-keep-colors] { filter: invert(1) hue-rotate(180deg); }
+/* ───────── light theme: the workstation's hard-coded dark surfaces ───────── */
+html.light { --surf-1: #ffffff; --surf-2: #f1f0ec; --surf-3: #e6e5df; --surf-4: #dad9d2; }
+html.light [class~="bg-[#161b22]"], html.light [class~="bg-[#12161b]"], html.light [class~="bg-[#0e1217]"] { background-color: var(--surf-1); }
+html.light [class~="bg-[#0b0e12]"], html.light [class~="bg-[#0d1116]"], html.light [class~="bg-[#07090c]"], html.light .ws-app { background-color: var(--surf-2); }
+html.light [class~="bg-[#1a1f26]"], html.light .ws-btn { background-color: var(--surf-3); }
+html.light [class~="bg-[#252c35]"], html.light [class~="bg-[#242a33]"], html.light .ws-btn:hover, html.light [class~="hover:bg-[#242a33]"]:hover { background-color: var(--surf-4); }
+html.light .ws-btn[aria-pressed='true']:not([style*='--c']) { background: #111821; color: #fff; }
+html.light .ws-btn:focus-visible, html.light :focus-visible { outline-color: #111821; }

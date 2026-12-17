@@ -132,7 +132,7 @@ export function Workstation() {
       <div className="flex items-center gap-3 border-b border-white/10 bg-[#0d1116] px-3 py-1">
         <div className="flex" role="group" aria-label="Interface mode">
           <button type="button" aria-pressed={easy} onClick={() => setUi({ easy: true })} className={`rounded-l-md border px-3 py-1 text-[12px] font-bold ${easy ? 'border-transparent bg-lime text-ink-950' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Simple screen: just play, mix and a few effects">EASY</button>
-          <button type="button" aria-pressed={!easy} onClick={() => setUi({ easy: false })} className={`rounded-r-md border px-3 py-1 text-[12px] font-bold ${!easy ? 'border-transparent bg-white text-black' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Every control: hot cues, loops, EQ, two effects per deck, drum machine">PRO</button>
+          <button type="button" aria-pressed={!easy} onClick={() => setUi({ easy: false })} className={`rounded-r-md border px-3 py-1 text-[12px] font-bold ${!easy ? 'border-transparent bg-white text-ink-950' : 'border-white/15 text-white/70 hover:bg-white/10'}`} title="Every control: hot cues, loops, EQ, two effects per deck, drum machine">PRO</button>
         </div>
         <span className="truncate text-[12px] text-white/55">{easy ? 'Easy mode: load a song on each deck, press PLAY, then slide the crossfader or press AUTO MIX.' : 'Pro mode: all controls shown.'}</span>
       </div>

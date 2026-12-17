@@ -33,7 +33,7 @@ export async function computeWaveform(buf: AudioBuffer, cancelled: () => boolean
   let b = 0;
   let max = 0;
   while (b < n) {
-    const stop = performance.now() + 24;
+    const stop = performance.now() + 7;   // short slices: a 60 fps frame is 16 ms, so the screen keeps up while the next song is being prepared
     while (b < n && performance.now() < stop) {
       let p = 0, pl = 0, pm = 0, ph = 0;
       const s0 = b * hop;

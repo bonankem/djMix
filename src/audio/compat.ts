@@ -175,7 +175,8 @@ export const CATEGORY_LABEL: Record<Category, string> = {
 };
 
 /** Score every eligible track against `ref` and pick the best of each category. */
-export function scoreLibrary(ref: TrackRecord, tracks: TrackRecord[]): { scores: Map<string, Compat>; best: Partial<Record<Category, string>> } {
+export type LibraryScores = { scores: Map<string, Compat>; best: Partial<Record<Category, string>> };
+export function scoreLibrary(ref: TrackRecord, tracks: TrackRecord[]): LibraryScores {
   const scores = new Map<string, Compat>();
   const scored: { t: TrackRecord; c: Compat }[] = [];
   for (const t of tracks) {
@@ -184,6 +185,30 @@ export function scoreLibrary(ref: TrackRecord, tracks: TrackRecord[]): { scores:
     scores.set(t.id, c);
     if (c.total !== null) scored.push({ t, c });
   }
+  return pickBest(ref, scores, scored);
+}
+
+/** Same result as scoreLibrary, but in short slices (about 6 ms) that give the screen a turn in between, so a big library never freezes it. */
+export async function scoreLibraryAsync(ref: TrackRecord, tracks: TrackRecord[], cancelled: () => boolean): Promise<LibraryScores | null> {
+  const scores = new Map<string, Compat>();
+  const scored: { t: TrackRecord; c: Compat }[] = [];
+  let i = 0;
+  while (i < tracks.length) {
+    const stop = performance.now() + 6;
+    while (i < tracks.length && performance.now() < stop) {
+      const t = tracks[i++];
+      if (t.id === ref.id || t.status === 'error') continue;
+      const c = scoreCompat(ref, t);
+      scores.set(t.id, c);
+      if (c.total !== null) scored.push({ t, c });
+    }
+    await new Promise<void>((r) => setTimeout(r, 0));
+    if (cancelled()) return null;
+  }
+  return pickBest(ref, scores, scored);
+}
+
+function pickBest(ref: TrackRecord, scores: Map<string, Compat>, scored: { t: TrackRecord; c: Compat }[]): LibraryScores {
   const part = (c: Compat, id: CompatId) => c.parts.find((p) => p.id === id)?.score ?? -1;
   const pick = (f: (x: { t: TrackRecord; c: Compat }) => number, eligible: (x: { t: TrackRecord; c: Compat }) => boolean = () => true) => {
     let bestId: string | undefined, bestV = -Infinity;
