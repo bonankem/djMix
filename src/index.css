@@ -74,3 +74,9 @@ input[type='range'].ab-range::-moz-range-thumb { width: 14px; height: 14px; bord
   .ws-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
   .ws-app { background: #0b0e12; }
 }
+
+/* ───────── light theme ─────────
+   The whole interface is drawn in one dark palette, so the light theme flips lightness (and turns the hues back):
+   dark surfaces become paper, white text becomes ink, and pictures / video are flipped a second time to keep their own colours. */
+html.light { filter: invert(1) hue-rotate(180deg); }
+html.light img, html.light video, html.light [data-keep-colors] { filter: invert(1) hue-rotate(180deg); }

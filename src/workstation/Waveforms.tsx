@@ -16,33 +16,31 @@ function rgb(hex: string, a: number): string {
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
-/** Draw one deck's lane. Time is "wall" time: a track playing 4% fast is drawn 4% compressed, so synced decks line up. */
-type Win = NonNullable<ReturnType<typeof autodj.window>>;
-function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: number, W: number, zoom: number, win: Win | null = null) {
-  const color = DECK_COLOR[d.id];
-  g.fillStyle = '#090c10'; g.fillRect(0, y0, W, h);
-  if (!d.loaded || !d.wave) {
-    g.fillStyle = 'rgba(255,255,255,.4)'; g.font = '13px Inter, system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'center';
-    const msg = d.phase === 'loading' || d.phase === 'decoding' ? `Deck ${d.id}: ${d.note || 'loading…'}`
-      : d.phase === 'error' ? `Deck ${d.id}: ${d.error}` : `Deck ${d.id} is empty — pick a track in the library, or drop a file here`;
-    g.fillText(msg, W / 2, y0 + h / 2);
-    g.textAlign = 'left';
-    return;
-  }
-  const wave = d.wave, pos = d.getPos(), rate = d.rate;
-  const tpp = W / zoom / rate; // px per second of track
-  const X = (t: number) => W / 2 + (t - pos) * tpp;
-  const mid = y0 + h / 2 + 5, amp = h * 0.4;
-  const grid = d.grid;
 
-  // waveform: silhouette + bass / mid / high bands
+// ───────────── cached waveform tiles ─────────────
+const TILE = 512; // CSS px of waveform per tile
+interface TileSet { wave: unknown; key: string; tiles: Map<number, HTMLCanvasElement> }
+const tileSets: Partial<Record<DeckId, TileSet>> = {};
+function tileSet(id: DeckId, wave: unknown, key: string): TileSet {
+  let t = tileSets[id];
+  if (!t || t.wave !== wave || t.key !== key) { t = { wave, key, tiles: new Map() }; tileSets[id] = t; }
+  return t;
+}
+/** One tile = TILE px of the scrolling waveform at a fixed scale. Built once, then only drawn (a few drawImage calls per frame). */
+function waveTile(ts: TileSet, idx: number, wave: NonNullable<DeckUnit['wave']>, tpp: number, h: number, color: string, dpr: number): HTMLCanvasElement {
+  const hit = ts.tiles.get(idx);
+  if (hit) { ts.tiles.delete(idx); ts.tiles.set(idx, hit); return hit; } // keep the most recently used last
+  if (ts.tiles.size >= 16) ts.tiles.delete(ts.tiles.keys().next().value as number);
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(TILE * dpr); c.height = Math.ceil(h * dpr);
+  const g = c.getContext('2d')!;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const mid = h / 2 + 5, amp = h * 0.4, per = wave.pps;
   const pk = new Path2D(), lo = new Path2D(), md = new Path2D(), hi = new Path2D();
-  const per = wave.pps;
-  for (let x = 0; x < W; x++) {
-    const t0 = pos + (x - W / 2) / tpp;
+  for (let x = 0; x < TILE; x++) {
+    const t0 = (idx * TILE + x) / tpp;
     if (t0 > wave.duration) break;
     const t1 = t0 + 1 / tpp;
-    if (t1 <= 0) continue;
     let i0 = Math.floor(t0 * per); const i1 = Math.max(i0 + 1, Math.ceil(t1 * per));
     if (i0 < 0) i0 = 0;
     if (i0 >= wave.n) continue;
@@ -62,6 +60,39 @@ function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: numbe
   g.fillStyle = rgb(color, 0.95); g.fill(lo);
   g.fillStyle = 'rgba(255,255,255,.55)'; g.fill(md);
   g.fillStyle = 'rgba(255,255,255,.95)'; g.fill(hi);
+  ts.tiles.set(idx, c);
+  return c;
+}
+
+/** Draw one deck's lane. Time is "wall" time: a track playing 4% fast is drawn 4% compressed, so synced decks line up. */
+type Win = NonNullable<ReturnType<typeof autodj.window>>;
+function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: number, W: number, zoom: number, win: Win | null = null, dpr = 1) {
+  const color = DECK_COLOR[d.id];
+  g.fillStyle = '#090c10'; g.fillRect(0, y0, W, h);
+  if (!d.loaded || !d.wave) {
+    g.fillStyle = 'rgba(255,255,255,.4)'; g.font = '13px Inter, system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'center';
+    const msg = d.phase === 'loading' || d.phase === 'decoding' ? `Deck ${d.id}: ${d.note || 'loading…'}`
+      : d.phase === 'error' ? `Deck ${d.id}: ${d.error}` : `Deck ${d.id} is empty — pick a track in the library, or drop a file here`;
+    g.fillText(msg, W / 2, y0 + h / 2);
+    g.textAlign = 'left';
+    return;
+  }
+  const wave = d.wave, pos = d.getPos(), rate = d.rate;
+  const tpp = W / zoom / rate; // px per second of track
+  const X = (t: number) => W / 2 + (t - pos) * tpp;
+  const grid = d.grid;
+
+  // waveform: silhouette + bass / mid / high bands, drawn once into small cached tiles and only scrolled here
+  const rb = Math.round(rate * 500) / 500;          // the tempo, in 0.2 % steps: a live tempo ease reuses the tiles
+  const tppB = W / zoom / rb;
+  const tc = tileSet(d.id, wave, `${W}|${h}|${dpr}|${zoom}|${rb}`);
+  const tMin = pos - W / 2 / tpp, tMax = pos + W / 2 / tpp;
+  const last = Math.floor(wave.duration * tppB / TILE);
+  const snap = (x: number) => Math.round(x * dpr) / dpr;
+  for (let i = Math.max(0, Math.floor(tMin * tppB / TILE)); i <= Math.min(last, Math.floor(tMax * tppB / TILE)); i++) {
+    const x0 = snap(X(i * TILE / tppB)), x1 = snap(X((i + 1) * TILE / tppB));
+    g.drawImage(waveTile(tc, i, wave, tppB, h, color, dpr), x0, y0, Math.max(1 / dpr, x1 - x0), h);
+  }
   g.fillStyle = 'rgba(6,8,11,.4)'; g.fillRect(0, y0, W / 2, h); // already played
 
   // start / end of the file
@@ -128,6 +159,20 @@ function drawLane(g: CanvasRenderingContext2D, d: DeckUnit, y0: number, h: numbe
   g.fillStyle = 'rgba(255,255,255,.1)'; g.fillRect(0, y0 + h - 1, W, 1);
 }
 
+/** Canvas size kept up to date by a ResizeObserver, so the frame loop never forces a layout by reading clientWidth. */
+export function useCanvasSize(ref: React.RefObject<HTMLElement | null>) {
+  const size = useRef({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    size.current = { w: el.clientWidth, h: el.clientHeight };
+    const ro = new ResizeObserver(() => { size.current = { w: el.clientWidth, h: el.clientHeight }; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
+}
+
 function drawRuler(g: CanvasRenderingContext2D, y0: number, W: number, zoom: number) {
   g.fillStyle = '#0d1116'; g.fillRect(0, y0, W, GAP);
   const pps = W / zoom;
@@ -147,6 +192,7 @@ export function Waveforms() {
   const cv = useRef<HTMLCanvasElement>(null);
   const phase = useRef<HTMLSpanElement>(null);
   const lastSig = useRef('');
+  const size = useCanvasSize(cv);
   const compact = useDJ((s) => s.ui.bottom === 'drums');
   const zoom = useDJ((s) => s.ui.zoom);
   const quant = useDJ((s) => s.ui.quant);
@@ -159,7 +205,7 @@ export function Waveforms() {
   useFrame(() => {
     const c = cv.current;
     if (!c) return;
-    const W = c.clientWidth, H = c.clientHeight;
+    const W = size.current.w, H = size.current.h;
     if (!W || !H) return;
     const dpr = window.devicePixelRatio || 1;
     // paused and nothing edited since the last frame: keep the picture, skip the redraw
@@ -174,8 +220,8 @@ export function Waveforms() {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const laneH = Math.floor((H - GAP) / 2);
     const z = zoomRef.current;
-    g.save(); g.beginPath(); g.rect(0, 0, W, laneH); g.clip(); drawLane(g, dj.decks.A, 0, laneH, W, z, win); g.restore();
-    g.save(); g.beginPath(); g.rect(0, laneH + GAP, W, laneH); g.clip(); drawLane(g, dj.decks.B, laneH + GAP, laneH, W, z, win); g.restore();
+    g.save(); g.beginPath(); g.rect(0, 0, W, laneH); g.clip(); drawLane(g, dj.decks.A, 0, laneH, W, z, win, dpr); g.restore();
+    g.save(); g.beginPath(); g.rect(0, laneH + GAP, W, laneH); g.clip(); drawLane(g, dj.decks.B, laneH + GAP, laneH, W, z, win, dpr); g.restore();
     drawRuler(g, laneH, W, z);
     g.fillStyle = '#fff'; g.fillRect(W / 2 - 1, 0, 2, H);
     g.beginPath(); g.moveTo(W / 2 - 6, 0); g.lineTo(W / 2 + 6, 0); g.lineTo(W / 2, 7); g.closePath(); g.fill();

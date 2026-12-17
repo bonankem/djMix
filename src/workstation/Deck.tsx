@@ -6,6 +6,7 @@ import { PITCH_RANGES } from '../audio/dj/grid';
 import { handleDeckDrop } from '../audio/dj/actions';
 import type { DeckId } from '../audio/dj/safe';
 import { Btn, Slider, mmss, useFrame } from './controls';
+import { useCanvasSize } from './Waveforms';
 
 const LOOP_SIZES = [0.5, 1, 2, 4, 8, 16];
 const fmtLoop = (b: number) => (b < 1 ? '½' : String(b));
@@ -16,10 +17,11 @@ function Overview({ unit }: { unit: DeckUnit }) {
   const cache = useRef<{ key: unknown; w: number; h: number; img: HTMLCanvasElement | null }>({ key: null, w: 0, h: 0, img: null });
   const color = DECK_COLOR[unit.id];
   const lastSig = useRef('');
+  const size = useCanvasSize(cv);
   useFrame(() => {
     const c = cv.current;
     if (!c) return;
-    const W = c.clientWidth, H = c.clientHeight;
+    const W = size.current.w, H = size.current.h;
     if (!W || !H) return;
     const dpr = window.devicePixelRatio || 1;
     const pw = Math.round(W * dpr), ph = Math.round(H * dpr);

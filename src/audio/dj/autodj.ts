@@ -85,6 +85,12 @@ class AutoDJ {
   private stopTick: (() => void) | null = null;
   private busy = false;
   private mix: Mix | null = null;
+  /** the DJ started the next deck by hand while the other was playing: Auto-DJ fades the old deck out for them */
+  private takeover: { out: DeckUnit; inc: DeckUnit; t0: number; dur: number } | null = null;
+  private yielded = '';
+  /** when each deck last went from stopped to playing (so a press on the next deck is noticed as it happens) */
+  private playSince: Record<DeckId, number> = { A: 0, B: 0 };
+  private wasPlaying: Record<DeckId, boolean> = { A: false, B: false };
   private glide: Glide | null = null;
   private history: string[] = [];
   private failed = new Set<string>();
@@ -131,7 +137,7 @@ class AutoDJ {
     this.gen++;
     this.onAir = null; this.shape = null; this.lastKind = null;
     this.history = []; this.failed.clear(); this.skipped.clear(); this.failStreak = 0; this.retryAt = 0; this.count = 0; this.skipReq = false; this.claimed = null;
-    this.mix = null; this.glide = null; this.busy = false; this.planKey = '';
+    this.mix = null; this.glide = null; this.busy = false; this.planKey = ''; this.takeover = null; this.yielded = '';
     useAutoDJ.setState({ ...base(), ...prefsOnly(), on: true, stage: 'starting', action: 'Auto-DJ is taking over the decks…', log: [] });
     useView.setState({ autopilot: true });
     dj.onUserCrossfade = () => this.onUserCrossfade();
@@ -159,6 +165,7 @@ class AutoDJ {
     if (m) m.perf.abort();
     if (this.holding?.loop.on) this.holding.exitLoop();
     this.holding = null;
+    if (this.takeover) { dj.setMixGains(null); this.takeover = null; }
     this.mix = null; this.glide = null; this.busy = false; this.skipReq = false; this.claimed = null; this.planKey = '';
     useAutoDJ.setState({ ...base(), ...prefsOnly(), on: false, stage: 'off', action: '', log: st().log });
     useView.setState({ autopilot: false });
@@ -261,7 +268,15 @@ class AutoDJ {
 
   // ───────────── hooks from the engine ─────────────
   private onUserCrossfade() {
-    if (!st().on || !this.mix) return;
+    if (!st().on) return;
+    const t = this.takeover;
+    if (t) {
+      dj.setMixGains(null); this.takeover = null; this.yielded = `${t.out.trackId}|${t.inc.trackId}`;
+      this.say('You moved the crossfader, so the mix is yours. Auto-DJ takes over again when one deck stops.', 'holding');
+      this.note('Manual crossfader move: automatic switch cancelled');
+      return;
+    }
+    if (!this.mix) return;
     const m = this.mix;
     m.perf.abort();
     this.mix = null;
@@ -297,13 +312,16 @@ class AutoDJ {
     try {
       this.runGlide();
       if (this.mix) { this.stepMix(); return; }
+      if (this.takeover) { this.stepTakeover(); return; }
       if (s.paused) return;
       if (this.reselectAt && performance.now() > this.reselectAt) { this.reselectAt = 0; this.reselect('energy changed'); }
       const A = dj.decks.A, B = dj.decks.B;
       const aud = (d: DeckUnit) => dj.audible(d.id);
+      for (const d of [A, B]) { if (d.playing && !this.wasPlaying[d.id]) this.playSince[d.id] = performance.now(); this.wasPlaying[d.id] = d.playing; }
       const playing = [A, B].filter((d) => d.playing);
       let act: DeckUnit | null = null;
       if (playing.length === 2) {
+        if (this.beginTakeover(A, B)) return;
         const [lo, hi] = aud(A) <= aud(B) ? [A, B] : [B, A];
         if (aud(lo) > LIVE_THRESHOLD) { patch({ active: null }); this.say('Both decks are audible: waiting for your mix to finish before taking over.', 'holding'); return; }
         act = hi;
@@ -314,6 +332,57 @@ class AutoDJ {
     } catch (e) {
       console.warn('[afterbeat] auto-dj tick failed', e);
     }
+  }
+
+  /** Both decks are playing and audible with no mix of ours: the DJ pressed play on the next deck. Fade the old song out and hand over. */
+  private beginTakeover(A: DeckUnit, B: DeckUnit): boolean {
+    // only on the moment the DJ presses play on one deck while the other is on air (not for a hold-to-preview CUE)
+    const fresh = (d: DeckUnit) => performance.now() - this.playSince[d.id] < 2000 && !(d as unknown as { cuePrev?: boolean }).cuePrev;
+    const inc = fresh(B) && !fresh(A) ? B : fresh(A) && !fresh(B) ? A : null;
+    if (!inc) return false;
+    const out = inc === A ? B : A;
+    if (dj.audible(out.id) < 0.25 || out.getPos() >= out.dur - 1) return false;
+    if (this.yielded === `${out.trackId}|${inc.trackId}`) return false;
+    const rate = Math.max(0.1, out.rate);
+    const end = Math.max(1, Math.min(out.dur, out.analysis && out.analysis.trimEnd > 0 ? out.analysis.trimEnd : out.dur));
+    const beats = out.grid ? 16 * beatLen(out.grid) / rate : 8;
+    const dur = clamp(Math.min(beats, (end - out.getPos()) / rate - 0.3), 1.5, 12);
+    this.takeover = { out, inc, t0: performance.now(), dur: dur * 1000 };
+    this.claimed = inc.id;
+    patch({ stage: 'mixing', active: out.id, incoming: inc.id, currentId: out.trackId, plan: null, action: `Deck ${inc.id} started: switching from Deck ${out.id}` });
+    this.say(`You started Deck ${inc.id}, so Auto-DJ is fading out Deck ${out.id} for you.`, 'mixing');
+    this.note(`Deck ${inc.id} started by hand: switching from Deck ${out.id} over ${dur.toFixed(0)} s`);
+    return true;
+  }
+
+  private stepTakeover() {
+    const t = this.takeover!;
+    const { out, inc } = t;
+    if (!inc.playing) {   // the DJ stopped the new deck again: leave things as they are
+      dj.setMixGains(null); this.takeover = null; this.yielded = `${out.trackId}|${inc.trackId}`;
+      this.say(`Deck ${inc.id} was stopped, so the switch is cancelled.`, 'holding'); this.note('New deck stopped: switch cancelled');
+      return;
+    }
+    const u = clamp((performance.now() - t.t0) / t.dur, 0, 1);
+    if (out.playing && u < 1) {
+      const e = u * Math.PI / 2;
+      dj.setMixGains({ A: out.id === 'A' ? Math.cos(e) : Math.sin(e), B: out.id === 'B' ? Math.cos(e) : Math.sin(e) });
+      dj.setCrossfader(side(out.id) + (side(inc.id) - side(out.id)) * u, false);
+      patch({ action: `Switching: Deck ${out.id} → Deck ${inc.id} (${Math.round(u * 100)}%)` });
+      return;
+    }
+    // done: the old deck stops and loads its next song, the new deck is now the one on air
+    dj.setMixGains(null);
+    dj.setCrossfader(side(inc.id), false);
+    if (out.loop.on) out.exitLoop();
+    out.pause();
+    if (this.holding === out) this.holding = null;
+    if (out.trackId) this.history.push(out.trackId);
+    this.count++;
+    this.takeover = null; this.onAir = null; this.shape = null; this.switching = false; this.planKey = ''; this.claimed = inc.id;
+    patch({ stage: 'complete', action: `Switch complete: Deck ${inc.id} is playing ${title(inc.trackId)}`, active: inc.id, incoming: out.id, currentId: inc.trackId, nextId: null, nextLocked: false, reason: '', plan: null, candidates: [] });
+    this.note(`Switch complete: now ${title(inc.trackId)}`);
+    this.retryAt = 0; this.say(`Deck ${out.id} is loading the next track…`, 'selecting');
   }
 
   private freeDeck(): DeckId {
@@ -399,7 +468,9 @@ class AutoDJ {
     }
     // prepared: plan, count down, start
     const fxFree = this.fxFree();
-    const key = `${act.trackId}|${inc.trackId}|${s.style}|${s.move}|${s.vibe}|${s.length}|${Math.round(act.rate * 200)}|${inc.analysis ? 1 : 0}|${this.skipReq ? 1 : 0}|${fxFree ? 1 : 0}`;
+    // the DJ dragged the incoming deck's playhead somewhere: the new song comes in from exactly there
+    const placed = !inc.playing && Math.abs(inc.offset - inc.cue) > 0.5 && inc.offset < inc.dur - 2 ? inc.offset : null;
+    const key = `${act.trackId}|${inc.trackId}|${s.style}|${s.move}|${s.vibe}|${s.length}|${Math.round(act.rate * 200)}|${inc.analysis ? 1 : 0}|${this.skipReq ? 1 : 0}|${fxFree ? 1 : 0}|${placed === null ? '' : Math.round(placed * 20)}`;
     if (!this.shape || this.shape.trackId !== inc.trackId || this.shape.withGrid !== !!inc.analysis) {
       const v = vibeOf(s.vibe);
       this.shape = { trackId: inc.trackId!, withGrid: !!inc.analysis, shape: chooseShape(inc.analysis, inc.dur, v, energyTargetFor(v, s.energy, this.count), s.length, this.lastKind, Math.random, useStore.getState().tracks[inc.trackId!], this.switching) };
@@ -412,7 +483,7 @@ class AutoDJ {
       const move: MoveChoice = this.skipReq || this.switching ? 'blend' : s.move;
       let plan = planTransition(viewOf(act), viewOf(inc), inc.cue, this.switching && s.style === 'auto' ? 'smooth' : s.style, vibeOf(s.vibe), pos, {
         playing: this.onAir ? { entryPos: this.onAir.entryPos, playLen: this.onAir.playLen } : undefined,
-        entry: { entryPos: sh.entryPos, entryLabel: sh.entryLabel, entryKind: sh.entryKind },
+        entry: placed !== null ? { entryPos: placed, entryLabel: 'where you placed it', entryKind: sh.entryKind } : { entryPos: sh.entryPos, entryLabel: sh.entryLabel, entryKind: sh.entryKind },
         move, fxFree, last: this.lastMove, score: s.scores,
       });
       if (this.skipReq) plan = this.asap(plan, act);
@@ -473,11 +544,11 @@ class AutoDJ {
       const incId = act ? otherDeck(act) : this.freeDeck();
       const dk = dj.decks[incId];
       patch({ incoming: incId });
-      if (dk.playing && dj.audible(incId) > LIVE_THRESHOLD) return;
+      if (dk.playing && (dj.audible(incId) > LIVE_THRESHOLD || performance.now() - this.playSince[incId] < 20000)) return;   // never load over a deck the DJ just started
 
       // a track the DJ loaded onto the idle deck by hand is the new "next": keep it, locked
       let s = st();
-      if (act && dk.loaded && dk.phase === 'ready' && dk.trackId && dk.trackId !== s.nextId && !dk.playing && dk.offset <= dk.cue + 0.5 && !this.history.includes(dk.trackId) && useStore.getState().tracks[dk.trackId]) {
+      if (act && dk.loaded && dk.phase === 'ready' && dk.trackId && dk.trackId !== s.nextId && !dk.playing && dk.offset < dk.dur - 2 && !this.history.includes(dk.trackId) && useStore.getState().tracks[dk.trackId]) {
         patch({ nextId: dk.trackId, nextLocked: true, reason: `You loaded this on Deck ${incId}`, plan: null });
         this.note(`Using your Deck ${incId} track as next: ${title(dk.trackId)}`);
         s = st();
